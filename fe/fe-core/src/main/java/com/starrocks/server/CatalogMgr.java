@@ -39,6 +39,7 @@ import com.starrocks.connector.ConnectorMgr;
 import com.starrocks.connector.ConnectorTableId;
 import com.starrocks.connector.ConnectorType;
 import com.starrocks.connector.exception.StarRocksConnectorException;
+import com.starrocks.credential.CredentialUtil;
 import com.starrocks.persist.AlterCatalogLog;
 import com.starrocks.persist.DropCatalogLog;
 import com.starrocks.persist.ImageWriter;
@@ -177,6 +178,13 @@ public class CatalogMgr {
         }
     }
 
+    // Masks credentials (including the SSE-C key) in a catalog config before it goes into a log message.
+    private static Map<String, String> maskedConfig(Map<String, String> config) {
+        Map<String, String> masked = new HashMap<>(config);
+        CredentialUtil.maskCredential(masked);
+        return masked;
+    }
+
     public void alterCatalog(AlterCatalogStmt stmt) throws DdlException {
         String catalogName = stmt.getCatalogName();
         writeLock();
@@ -197,7 +205,8 @@ public class CatalogMgr {
                     AlterCatalogLog alterCatalogLog = new AlterCatalogLog(catalogName, properties);
                     GlobalStateMgr.getCurrentState().getEditLog().logAlterCatalog(alterCatalogLog,
                             wal -> alterCatalogInternal(catalog, newConnector, properties));
-                    LOG.info("Recreate catalog [{}] with properties [{}]", catalogName, catalog.getConfig());
+                    LOG.info("Recreate catalog [{}] with properties [{}]", catalogName,
+                            maskedConfig(catalog.getConfig()));
                 } catch (Exception e) {
                     LOG.warn("alter catalog failed, shutdown new connector", e);
                     newConnector.shutdown();
@@ -370,7 +379,8 @@ public class CatalogMgr {
             }
 
             alterCatalogInternal(catalog, newConnector, properties);
-            LOG.info("Recreate catalog [{}] with properties [{}] in replay", catalog.getName(), catalog.getConfig());
+            LOG.info("Recreate catalog [{}] with properties [{}] in replay", catalog.getName(),
+                    maskedConfig(catalog.getConfig()));
         } finally {
             writeUnLock();
         }

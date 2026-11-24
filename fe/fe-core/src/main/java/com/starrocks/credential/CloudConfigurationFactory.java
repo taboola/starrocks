@@ -134,7 +134,42 @@ public class CloudConfigurationFactory {
                 copiedProperties.put(CloudConfigurationConstants.AWS_S3_ENABLE_PATH_STYLE_ACCESS, enablePathStyle);
             }
         }
+        copySseCProperties(properties, copiedProperties);
         return buildCloudConfigurationForStorage(copiedProperties);
+    }
+
+    // Translate SSE-C from the source properties (either the StarRocks aws.s3.sse.* keys or the Iceberg-native
+    // s3.sse.* keys a REST catalog's FileIO carries) onto the rebuilt vended-credentials configuration.
+    public static void copySseCProperties(Map<String, String> source, Map<String, String> target) {
+        if (source.get(CloudConfigurationConstants.AWS_S3_SSE_TYPE) != null) {
+            target.put(CloudConfigurationConstants.AWS_S3_SSE_TYPE,
+                    source.get(CloudConfigurationConstants.AWS_S3_SSE_TYPE));
+            putIfPresent(source, CloudConfigurationConstants.AWS_S3_SSE_KEY,
+                    target, CloudConfigurationConstants.AWS_S3_SSE_KEY);
+            putIfPresent(source, CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5,
+                    target, CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5);
+        } else if (isNativeCustomSseType(source.get(S3FileIOProperties.SSE_TYPE))) {
+            // Iceberg matches the type case-insensitively (S3RequestUtil.configureEncryption lowercases it), so
+            // a vended s3.sse.type of CUSTOM must translate too, or FE reads use SSE-C while BE does not.
+            target.put(CloudConfigurationConstants.AWS_S3_SSE_TYPE,
+                    CloudConfigurationConstants.AWS_S3_SSE_TYPE_SSE_C);
+            putIfPresent(source, S3FileIOProperties.SSE_KEY,
+                    target, CloudConfigurationConstants.AWS_S3_SSE_KEY);
+            putIfPresent(source, S3FileIOProperties.SSE_MD5,
+                    target, CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5);
+        }
+    }
+
+    private static boolean isNativeCustomSseType(String sseType) {
+        return sseType != null && S3FileIOProperties.SSE_TYPE_CUSTOM.equalsIgnoreCase(sseType.trim());
+    }
+
+    private static void putIfPresent(Map<String, String> source, String sourceKey,
+            Map<String, String> target, String targetKey) {
+        String value = source.get(sourceKey);
+        if (value != null) {
+            target.put(targetKey, value);
+        }
     }
 
     public static CloudConfiguration buildCloudConfigurationForAzureVendedCredentials(Map<String, String> properties,
@@ -154,8 +189,10 @@ public class CloudConfigurationFactory {
                     copiedProperties.put(CloudConfigurationConstants.AZURE_BLOB_SAS_TOKEN, entry.getValue());
                     break;
                 } catch (StarRocksException e) {
-                    String errorMessage = String.format("Failed to parse azure blob file for path: %s, properties: %s", path,
-                            properties);
+                    Map<String, String> maskedProperties = new HashMap<>(properties);
+                    CredentialUtil.maskCredential(maskedProperties);
+                    String errorMessage = String.format("Failed to parse azure blob file for path: %s, properties: %s",
+                            path, maskedProperties);
                     LOG.error(errorMessage, e);
                 }
             }

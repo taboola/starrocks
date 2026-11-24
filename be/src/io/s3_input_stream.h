@@ -38,6 +38,11 @@ public:
 
     ~S3InputStream() override = default;
 
+    void set_sse_customer_key(std::string key, std::string key_md5) {
+        _sse_customer_key = std::move(key);
+        _sse_customer_key_md5 = std::move(key_md5);
+    }
+
     // Disallow copy and assignment
     S3InputStream(const S3InputStream&) = delete;
     void operator=(const S3InputStream&) = delete;
@@ -62,9 +67,24 @@ public:
     int64_t get_read_ahead_size() const { return _read_ahead_size; }
 
 private:
+    // Stamps the SSE-C customer-key headers onto a GetObject/HeadObject request. "AES256" is the single
+    // algorithm AWS allows for SSE-C. The MD5 header is only sent when supplied (an empty one is rejected).
+    template <typename Request>
+    void apply_sse_customer_key(Request& request) const {
+        if (!_sse_customer_key.empty()) {
+            request.SetSSECustomerAlgorithm("AES256");
+            request.SetSSECustomerKey(_sse_customer_key);
+            if (!_sse_customer_key_md5.empty()) {
+                request.SetSSECustomerKeyMD5(_sse_customer_key_md5);
+            }
+        }
+    }
+
     std::shared_ptr<Aws::S3::S3Client> _s3client;
     std::string _bucket;
     std::string _object;
+    std::string _sse_customer_key;
+    std::string _sse_customer_key_md5;
     int64_t _offset{0};
     int64_t _size{-1};
     int64_t _read_ahead_size{-1};

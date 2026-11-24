@@ -31,6 +31,7 @@
 #include <fmt/core.h>
 
 #include <algorithm>
+#include <cctype>
 #include <ctime>
 #include <limits>
 
@@ -468,6 +469,52 @@ static int64_t read_ahead_size_from_options(const FSOptions& options) {
     return read_ahead_size;
 }
 
+// Returns the AWS SSE-C type from the cloud properties, trimmed and lower-cased, or an empty string when
+// the options carry no AWS cloud configuration. Normalized so the read-apply and write-reject paths agree.
+static std::string sse_c_type_from_options(const FSOptions& options) {
+    const TCloudConfiguration* cloud_configuration = options.get_cloud_configuration();
+    if (cloud_configuration == nullptr || !cloud_configuration->__isset.cloud_properties) {
+        return {};
+    }
+    if (!cloud_configuration->__isset.cloud_type || cloud_configuration->cloud_type != TCloudType::AWS) {
+        return {};
+    }
+    const auto& properties = cloud_configuration->cloud_properties;
+    auto type_itr = properties.find(AWS_S3_SSE_TYPE);
+    if (type_itr == properties.end()) {
+        return {};
+    }
+    const std::string& raw = type_itr->second;
+    size_t begin = raw.find_first_not_of(" \t\r\n");
+    if (begin == std::string::npos) {
+        return {};
+    }
+    size_t end = raw.find_last_not_of(" \t\r\n");
+    std::string type = raw.substr(begin, end - begin + 1);
+    std::transform(type.begin(), type.end(), type.begin(), [](unsigned char c) { return std::tolower(c); });
+    return type;
+}
+
+// Writes are rejected whenever this is true: the S3 output streams never send the customer-key headers.
+// Declared in fs_s3.h so unit tests can exercise the negative cases without constructing an S3 client.
+bool sse_c_requested_in_options(const FSOptions& options) {
+    return sse_c_type_from_options(options) == AWS_S3_SSE_TYPE_SSE_C;
+}
+
+static void apply_sse_c_from_options(io::S3InputStream* input_stream, const FSOptions& options) {
+    if (!sse_c_requested_in_options(options)) {
+        return;
+    }
+    const auto& properties = options.get_cloud_configuration()->cloud_properties;
+    auto key_itr = properties.find(AWS_S3_SSE_KEY);
+    if (key_itr == properties.end() || key_itr->second.empty()) {
+        return;
+    }
+    auto md5_itr = properties.find(AWS_S3_SSE_KEY_MD5);
+    input_stream->set_sse_customer_key(key_itr->second,
+                                       md5_itr != properties.end() ? md5_itr->second : std::string());
+}
+
 StatusOr<std::unique_ptr<RandomAccessFile>> S3FileSystem::new_random_access_file(const RandomAccessFileOptions& opts,
                                                                                  const std::string& path) {
     S3URI uri;
@@ -478,6 +525,7 @@ StatusOr<std::unique_ptr<RandomAccessFile>> S3FileSystem::new_random_access_file
     auto read_ahead_size = read_ahead_size_from_options(_options);
     auto input_stream =
             std::make_unique<io::S3InputStream>(std::move(client), uri.bucket(), uri.key(), read_ahead_size);
+    apply_sse_c_from_options(input_stream.get(), _options);
     return RandomAccessFile::from(std::move(input_stream), path, false, opts.encryption_info);
 }
 
@@ -491,6 +539,7 @@ StatusOr<std::unique_ptr<RandomAccessFile>> S3FileSystem::new_random_access_file
     auto read_ahead_size = read_ahead_size_from_options(_options);
     auto input_stream =
             std::make_unique<io::S3InputStream>(std::move(client), uri.bucket(), uri.key(), read_ahead_size);
+    apply_sse_c_from_options(input_stream.get(), _options);
     if (file_info.size.has_value()) {
         input_stream->set_size(file_info.size.value());
     }
@@ -507,6 +556,7 @@ StatusOr<std::unique_ptr<SequentialFile>> S3FileSystem::new_sequential_file(cons
     auto read_ahead_size = read_ahead_size_from_options(_options);
     auto input_stream =
             std::make_unique<io::S3InputStream>(std::move(client), uri.bucket(), uri.key(), read_ahead_size);
+    apply_sse_c_from_options(input_stream.get(), _options);
 
     return SequentialFile::from(std::move(input_stream), path, opts.encryption_info);
 }
@@ -530,6 +580,10 @@ StatusOr<std::unique_ptr<WritableFile>> S3FileSystem::new_writable_file(const Wr
     // here we assume that the caller can ensure that the file does not exist by themself.
     if (opts.mode != FileSystem::CREATE_OR_OPEN_WITH_TRUNCATE && opts.mode != FileSystem::MUST_CREATE) {
         return Status::NotSupported(fmt::format("S3FileSystem does not support open mode {}", opts.mode));
+    }
+    // SSE-C applies to reads only; reject writes whenever it is requested (see sse_c_requested_in_options).
+    if (sse_c_requested_in_options(_options)) {
+        return Status::NotSupported("writing to SSE-C encrypted S3 is not supported");
     }
     auto client = new_s3client(uri, _options);
     // Use provided content_type or default to application/octet-stream
@@ -555,6 +609,10 @@ Status S3FileSystem::rename_file(const std::string& src, const std::string& targ
     }
     if (!dest_uri.parse(target)) {
         return Status::InvalidArgument(fmt::format("Invalid target S3 URI: {}", target));
+    }
+    // SSE-C applies to reads only (see sse_c_requested_in_options).
+    if (sse_c_requested_in_options(_options)) {
+        return Status::NotSupported("renaming objects on SSE-C encrypted S3 is not supported");
     }
     auto client = new_s3client(src_uri, _options, S3ClientFactory::OperationType::RENAME_FILE);
     Aws::S3::Model::CopyObjectRequest copy_request;
@@ -855,6 +913,11 @@ Status S3FileSystem::iterate_dir2_v1(const std::string& dir, const std::function
 
 // Creating directory is actually creating an object of key "dirname/"
 Status S3FileSystem::create_dir(const std::string& dirname) {
+    // SSE-C applies to reads only (see sse_c_requested_in_options); also covers create_dir_if_missing /
+    // create_dir_recursive, which delegate here.
+    if (sse_c_requested_in_options(_options)) {
+        return Status::NotSupported("creating directories on SSE-C encrypted S3 is not supported");
+    }
     auto st = S3FileSystem::is_directory(dirname).status();
     if (st.ok()) {
         return Status::AlreadyExist(dirname);

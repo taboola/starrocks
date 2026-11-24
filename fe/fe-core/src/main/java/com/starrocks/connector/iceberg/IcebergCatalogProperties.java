@@ -140,6 +140,11 @@ public class IcebergCatalogProperties {
         return catalogType;
     }
 
+    // The original catalog properties as supplied at CREATE CATALOG (including aws.s3.sse.*), unfiltered.
+    public Map<String, String> getProperties() {
+        return properties;
+    }
+
     public boolean enableIcebergMetadataCache() {
         return enableIcebergMetadataCache;
     }

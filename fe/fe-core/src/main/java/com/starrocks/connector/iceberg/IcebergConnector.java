@@ -14,6 +14,7 @@
 
 package com.starrocks.connector.iceberg;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.starrocks.common.Config;
 import com.starrocks.connector.Connector;
 import com.starrocks.connector.ConnectorContext;
@@ -29,19 +30,26 @@ import com.starrocks.connector.iceberg.jdbc.IcebergJdbcCatalog;
 import com.starrocks.connector.iceberg.procedure.IcebergProcedureRegistry;
 import com.starrocks.connector.iceberg.procedure.RegisterTableProcedure;
 import com.starrocks.connector.iceberg.rest.IcebergRESTCatalog;
+import com.starrocks.connector.share.credential.AwsSseCUtil;
+import com.starrocks.connector.share.credential.CloudConfigurationConstants;
 import com.starrocks.credential.CloudConfiguration;
 import com.starrocks.credential.CloudConfigurationFactory;
 import com.starrocks.server.GlobalStateMgr;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.iceberg.aws.s3.S3FileIOProperties;
 import org.apache.iceberg.util.ThreadPools;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 
 import static com.starrocks.connector.iceberg.IcebergCatalogProperties.ICEBERG_CATALOG_TYPE;
+import static com.starrocks.connector.iceberg.IcebergCatalogProperties.ICEBERG_CUSTOM_PROPERTIES_PREFIX;
 import static com.starrocks.server.CatalogMgr.ResourceMappingCatalog.isResourceMappingCatalog;
 import static org.apache.iceberg.util.ThreadPools.newWorkerPool;
 
@@ -63,6 +71,7 @@ public class IcebergConnector implements Connector {
     public IcebergConnector(ConnectorContext context) {
         this.catalogName = context.getCatalogName();
         this.properties = context.getProperties();
+        validateSseC(properties);
         CloudConfiguration cloudConfiguration = CloudConfigurationFactory.buildCloudConfigurationForStorage(properties);
         this.hdfsEnvironment = new HdfsEnvironment(cloudConfiguration);
         this.icebergCatalogProperties = new IcebergCatalogProperties(properties);
@@ -99,21 +108,69 @@ public class IcebergConnector implements Connector {
                     String.valueOf(Config.iceberg_worker_num_threads));
         }
 
+        Map<String, String> catalogProperties = withIcebergSseProperties(properties);
+
         switch (nativeCatalogType) {
             case HIVE_CATALOG:
-                return new IcebergHiveCatalog(catalogName, conf, properties);
+                return new IcebergHiveCatalog(catalogName, conf, catalogProperties);
             case GLUE_CATALOG:
-                return new IcebergGlueCatalog(catalogName, conf, properties);
+                return new IcebergGlueCatalog(catalogName, conf, catalogProperties);
             case REST_CATALOG:
-                return new IcebergRESTCatalog(catalogName, conf, properties);
+                return new IcebergRESTCatalog(catalogName, conf, catalogProperties);
             case HADOOP_CATALOG:
-                return new IcebergHadoopCatalog(catalogName, conf, properties);
+                return new IcebergHadoopCatalog(catalogName, conf, catalogProperties);
             case JDBC_CATALOG:
-                return new IcebergJdbcCatalog(catalogName, conf, properties);
+                return new IcebergJdbcCatalog(catalogName, conf, catalogProperties);
             default:
                 throw new StarRocksConnectorException("Property %s is missing or not supported now.",
                         ICEBERG_CATALOG_TYPE);
         }
+    }
+
+    // Validate SSE-C at catalog creation. loadCommonFields validates it too, but only for catalogs with static
+    // AWS credentials; a REST vended-credentials catalog (CloudType.DEFAULT) never runs that loader.
+    private static void validateSseC(Map<String, String> properties) {
+        AwsSseCUtil.validateAndGetKeyMd5(properties);
+        if (AwsSseCUtil.isSseCEnabled(properties)) {
+            checkNoNativeSseConflict(properties);
+            AwsSseCUtil.validateSseCTls(properties);
+        }
+    }
+
+    // Reject configuring SSE-C through both aws.s3.sse.* and the Iceberg-native s3.sse.* keys (the translation
+    // below would overwrite theirs). Case-insensitive: native catalogs lowercase iceberg.catalog.* keys.
+    private static void checkNoNativeSseConflict(Map<String, String> catalogProperties) {
+        Set<String> nativeSseKeys = new HashSet<>();
+        for (String sseKey : new String[] {S3FileIOProperties.SSE_TYPE, S3FileIOProperties.SSE_KEY,
+                S3FileIOProperties.SSE_MD5}) {
+            nativeSseKeys.add(sseKey.toLowerCase());
+            nativeSseKeys.add((ICEBERG_CUSTOM_PROPERTIES_PREFIX + sseKey).toLowerCase());
+        }
+        for (String key : catalogProperties.keySet()) {
+            if (nativeSseKeys.contains(key.toLowerCase())) {
+                throw new StarRocksConnectorException(
+                        "Cannot set both aws.s3.sse.* and the Iceberg S3FileIO property '%s'. Use aws.s3.sse.* only.",
+                        key);
+            }
+        }
+    }
+
+    // Translate aws.s3.sse.* into the Iceberg s3.sse.* properties S3FileIO uses for its metadata requests. The
+    // key goes only into the map handed to the native catalog, never the stored properties (not in SHOW CREATE).
+    @VisibleForTesting
+    static Map<String, String> withIcebergSseProperties(Map<String, String> catalogProperties) {
+        if (!AwsSseCUtil.isSseCEnabled(catalogProperties)) {
+            return catalogProperties;
+        }
+        // checkNoNativeSseConflict guards the overwrite below; validateAndGetKeyMd5 computes the MD5 header.
+        checkNoNativeSseConflict(catalogProperties);
+        String keyMd5 = AwsSseCUtil.validateAndGetKeyMd5(catalogProperties);
+        Map<String, String> augmented = new HashMap<>(catalogProperties);
+        augmented.put(S3FileIOProperties.SSE_TYPE, S3FileIOProperties.SSE_TYPE_CUSTOM);
+        augmented.put(S3FileIOProperties.SSE_KEY,
+                AwsSseCUtil.canonicalizeKey(catalogProperties.get(CloudConfigurationConstants.AWS_S3_SSE_KEY)));
+        augmented.put(S3FileIOProperties.SSE_MD5, keyMd5);
+        return augmented;
     }
 
     @Override

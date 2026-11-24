@@ -32,11 +32,18 @@ import java.util.Map;
 public class CredentialUtil {
     public static final Logger LOG = LogManager.getLogger(CredentialUtil.class);
 
-
     public static void maskCredential(Map<String, String> properties) {
         // Mask for aws's credential
         doMask(properties, CloudConfigurationConstants.AWS_S3_ACCESS_KEY);
         doMask(properties, CloudConfigurationConstants.AWS_S3_SECRET_KEY);
+        doMask(properties, CloudConfigurationConstants.AWS_S3_SSE_KEY);
+        // The SSE-C key also appears under the Hadoop S3A and Iceberg-native S3FileIO spellings.
+        doMask(properties, "fs.s3a.encryption.key");
+        doMask(properties, "s3.sse.key");
+        doMask(properties, "iceberg.catalog.s3.sse.key");
+        // Vended AWS session credentials in Iceberg-native S3FileIO spelling (a REST FileIO carries these).
+        doMask(properties, "s3.secret-access-key");
+        doMask(properties, "s3.session-token");
         doMask(properties, CloudConfigurationConstants.AWS_GLUE_ACCESS_KEY);
         doMask(properties, CloudConfigurationConstants.AWS_GLUE_SECRET_KEY);
 
@@ -85,8 +92,19 @@ public class CredentialUtil {
         // Remove for jdbc catalog's password
         properties.remove(JDBCResource.PASSWORD);
 
-        // do mask
-        properties.computeIfPresent(configKey, (key, value) -> {
+        // Mask case-insensitively: SHOW CREATE CATALOG prints properties as stored, and the native catalogs
+        // lowercase iceberg.catalog.* keys, so a mixed-case spelling (e.g. iceberg.catalog.S3.SSE.KEY) must
+        // still be masked. PrintableMap.SENSITIVE_KEY already matches ignoring case.
+        String actualKey = configKey;
+        if (!properties.containsKey(configKey)) {
+            for (String key : properties.keySet()) {
+                if (key.equalsIgnoreCase(configKey)) {
+                    actualKey = key;
+                    break;
+                }
+            }
+        }
+        properties.computeIfPresent(actualKey, (key, value) -> {
             if (value.length() <= 4) {
                 return CredentialMask.LONG;
             } else {
