@@ -64,6 +64,36 @@ public class CloudConfigurationApplierTest {
     }
 
     @Test
+    public void testSseCApplied() {
+        // A valid SSE-C key is a base64-encoded 256-bit (32-byte) value; the applier validates and
+        // canonicalizes it, so an invalid placeholder would be rejected.
+        String validKey = java.util.Base64.getEncoder().encodeToString(
+                "0123456789abcdef0123456789abcdef".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Configuration conf = new Configuration();
+        Map<String, String> props = new HashMap<>();
+        props.put(CloudConfigurationConstants.AWS_S3_ACCESS_KEY, "ak");
+        props.put(CloudConfigurationConstants.AWS_S3_SECRET_KEY, "sk");
+        props.put(CloudConfigurationConstants.AWS_S3_SSE_TYPE, "sse-c");
+        props.put(CloudConfigurationConstants.AWS_S3_SSE_KEY, validKey);
+        CloudConfigurationApplier.applyCloudConfiguration(props, conf);
+
+        Assertions.assertEquals("SSE-C", conf.get("fs.s3a.encryption.algorithm"));
+        Assertions.assertEquals(validKey, conf.get("fs.s3a.encryption.key"));
+    }
+
+    @Test
+    public void testSseCNotAppliedByDefault() {
+        Configuration conf = new Configuration();
+        Map<String, String> props = new HashMap<>();
+        props.put(CloudConfigurationConstants.AWS_S3_ACCESS_KEY, "ak");
+        props.put(CloudConfigurationConstants.AWS_S3_SECRET_KEY, "sk");
+        CloudConfigurationApplier.applyCloudConfiguration(props, conf);
+
+        Assertions.assertNull(conf.get("fs.s3a.encryption.algorithm"));
+        Assertions.assertNull(conf.get("fs.s3a.encryption.key"));
+    }
+
+    @Test
     public void testUseAWSSDKDefaultBehaviorWithAssumeRole() {
         Configuration conf = new Configuration();
         Map<String, String> props = new HashMap<>();

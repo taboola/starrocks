@@ -15,6 +15,7 @@
 package com.starrocks.credential.aws;
 
 import com.google.common.base.Preconditions;
+import com.starrocks.connector.share.credential.AwsSseCUtil;
 import com.starrocks.credential.CloudConfiguration;
 import com.starrocks.credential.CloudConfigurationProvider;
 import org.apache.hadoop.hive.conf.HiveConf;
@@ -91,7 +92,13 @@ public class AwsCloudConfigurationProvider implements CloudConfigurationProvider
                 properties.getOrDefault(AWS_S3_ENDPOINT, "")
         );
         if (!awsCloudCredential.validate()) {
-            return null;
+            // A catalog may configure SSE-C without static credentials (e.g. an Iceberg REST catalog using
+            // vended credentials). Still return an AWS configuration so the SSE-C material is preserved and
+            // later merged onto the vended-credentials configuration; otherwise BE data reads would drop the
+            // SSE-C headers and fail with an S3 400. Without SSE-C, keep the old behavior and fall through.
+            if (!AwsSseCUtil.isSseCEnabled(properties)) {
+                return null;
+            }
         }
 
         AwsCloudConfiguration awsCloudConfiguration = new AwsCloudConfiguration(awsCloudCredential);
