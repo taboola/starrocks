@@ -74,6 +74,7 @@ import com.starrocks.connector.metadata.MetadataTableType;
 import com.starrocks.connector.share.iceberg.SerializableTable;
 import com.starrocks.connector.statistics.StatisticsUtils;
 import com.starrocks.credential.CloudConfiguration;
+import com.starrocks.credential.aws.AwsCloudConfiguration;
 import com.starrocks.metric.ConnectorMetricsMgr;
 import com.starrocks.metric.MetricRepo;
 import com.starrocks.qe.ConnectContext;
@@ -440,8 +441,20 @@ public class IcebergMetadata implements ConnectorMetadata {
         return resultSet;
     }
 
+    // SSE-C is read-only. The INSERT/DELETE sinks reject writes via getVendedCloudConfigurationForWrite, but
+    // metadata-only mutations (TRUNCATE, metadata DELETE) do not go through a sink, so reject them here too.
+    private void rejectMutationIfSseC(String operation) {
+        CloudConfiguration cloudConfiguration = getCloudConfiguration();
+        if (cloudConfiguration instanceof AwsCloudConfiguration
+                && ((AwsCloudConfiguration) cloudConfiguration).isEnableSseC()) {
+            throw new StarRocksConnectorException(
+                    "%s is not supported on SSE-C encrypted Iceberg tables; SSE-C applies to reads only.", operation);
+        }
+    }
+
     @Override
     public void truncateTable(TruncateTableStmt truncateTableStmt, ConnectContext context) {
+        rejectMutationIfSseC("TRUNCATE TABLE");
         String dbName = truncateTableStmt.getDbName();
         String tableName = truncateTableStmt.getTblName();
         org.apache.iceberg.Table table = icebergCatalog.getTable(context, dbName, tableName);
@@ -609,6 +622,7 @@ public class IcebergMetadata implements ConnectorMetadata {
      */
     @Override
     public void executeMetadataDelete(Table table, ScalarOperator predicate, ConnectContext context) {
+        rejectMutationIfSseC("DELETE");
         IcebergTable icebergTable = (IcebergTable) table;
         org.apache.iceberg.Table nativeTbl = icebergTable.getNativeTable();
         String dbName = icebergTable.getCatalogDBName();
