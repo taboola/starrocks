@@ -204,6 +204,16 @@ You can check the value of `authentication_chain` using the following statement:
 ADMIN SHOW FRONTEND CONFIG LIKE 'authentication_chain';
 ```
 
+## Limit connections of users from a security integration
+
+Users who log in through a security integration without a StarRocks account cannot be given the `max_user_connections` property. Their number of connections to each FE node is limited by the FE dynamic configuration item [`max_external_user_connections`](../../configuration/FE_parameters/log_server_meta.md#max_external_user_connections) (default `1000`) instead:
+
+```SQL
+ADMIN SET FRONTEND CONFIG ("max_external_user_connections" = "100");
+```
+
+The limit is counted on each FE node separately. Lowering it does not close existing connections.
+
 ## Manage security integrations
 
 ### Alter security integration

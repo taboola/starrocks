@@ -497,4 +497,35 @@ public class ConfigTest {
             Files.deleteIfExists(confFile);
         }
     }
+
+    @Test
+    public void testMaxExternalUserConnectionsMustBePositive() throws Exception {
+        int original = Config.max_external_user_connections;
+        try {
+            Config.setMutableConfig("max_external_user_connections", "20", false, "");
+            Assertions.assertEquals(20, Config.max_external_user_connections);
+
+            for (String invalid : new String[] {"0", "-1", "abc"}) {
+                Assertions.assertThrows(InvalidConfException.class,
+                        () -> Config.setMutableConfig("max_external_user_connections", invalid, false, ""));
+                Assertions.assertEquals(20, Config.max_external_user_connections);
+            }
+        } finally {
+            Config.max_external_user_connections = original;
+        }
+    }
+
+    @Test
+    public void testMaxExternalUserConnectionsRejectedAtStartup() throws Exception {
+        int original = Config.max_external_user_connections;
+        Path confFile = Files.createTempFile("fe_bad_external_user_connections", ".conf");
+        try {
+            Files.writeString(confFile, "max_external_user_connections = 0\n");
+            Assertions.assertThrows(InvalidConfException.class,
+                    () -> new Config().init(confFile.toFile().getAbsolutePath()));
+        } finally {
+            Config.max_external_user_connections = original;
+            Files.deleteIfExists(confFile);
+        }
+    }
 }

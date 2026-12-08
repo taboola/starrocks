@@ -311,6 +311,72 @@ public class ConnectionTest {
     }
 
     @Test
+    public void testExternalUserLimitFollowsConfig() throws Exception {
+        int originalLimit = Config.max_external_user_connections;
+        ConnectScheduler scheduler = new ConnectScheduler(100);
+        String externalUser = nextUserName("ldap_user");
+        String nativeUser = nextUserName("native_user");
+        ensureUserExists(nativeUser);
+        setUserMaxConnections(nativeUser, 5);
+        List<ConnectContext> registered = new ArrayList<>();
+        try {
+            Config.max_external_user_connections = 2;
+            for (int i = 0; i < 2; i++) {
+                ConnectContext context = createConnectContextForUser(externalUser);
+                Assertions.assertTrue(scheduler.registerConnection(context).first);
+                registered.add(context);
+            }
+            Pair<Boolean, String> rejected = scheduler.registerConnection(createConnectContextForUser(externalUser));
+            Assertions.assertFalse(rejected.first);
+            Assertions.assertTrue(rejected.second.contains("Reach user-level"));
+            Assertions.assertTrue(rejected.second.contains("currentUserMaxConn=2"));
+
+            for (int i = 0; i < 3; i++) {
+                ConnectContext context = createConnectContextForUser(nativeUser);
+                Assertions.assertTrue(scheduler.registerConnection(context).first);
+                registered.add(context);
+            }
+
+            Config.max_external_user_connections = 1;
+            Assertions.assertEquals(2, getUserConnCount(scheduler, externalUser));
+            Assertions.assertFalse(scheduler.registerConnection(createConnectContextForUser(externalUser)).first);
+
+            Config.max_external_user_connections = 3;
+            ConnectContext context = createConnectContextForUser(externalUser);
+            Assertions.assertTrue(scheduler.registerConnection(context).first);
+            registered.add(context);
+            Assertions.assertEquals(3, getUserConnCount(scheduler, externalUser));
+        } finally {
+            Config.max_external_user_connections = originalLimit;
+            registered.forEach(scheduler::unregisterConnection);
+        }
+        Assertions.assertEquals(0, totalTrackedConnections(scheduler));
+    }
+
+    @Test
+    public void testExternalUserLimitAppliesToUserChange() {
+        int originalLimit = Config.max_external_user_connections;
+        ConnectScheduler scheduler = new ConnectScheduler(100);
+        String externalUser = nextUserName("ldap_user");
+        ConnectContext external = createConnectContextForUser(externalUser);
+        ConnectContext changing = createConnectContextForUser("test01");
+        try {
+            Config.max_external_user_connections = 1;
+            Assertions.assertTrue(scheduler.registerConnection(external).first);
+            Assertions.assertTrue(scheduler.registerConnection(changing).first);
+
+            Pair<Boolean, String> result = scheduler.onUserChanged(changing, "test01", externalUser);
+            Assertions.assertFalse(result.first);
+            Assertions.assertTrue(result.second.contains("currentUserMaxConn=1"));
+            Assertions.assertEquals(1, getUserConnCount(scheduler, externalUser));
+        } finally {
+            Config.max_external_user_connections = originalLimit;
+            scheduler.unregisterConnection(external);
+            scheduler.unregisterConnection(changing);
+        }
+    }
+
+    @Test
     public void testRejectConnectionIdCollisionWithoutStatsDrift() {
         ConnectScheduler scheduler = new ConnectScheduler(10);
         ConnectContext original = createConnectContextForUser("u1");

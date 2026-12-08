@@ -204,6 +204,16 @@ ADMIN SET FRONTEND CONFIG (
 ADMIN SHOW FRONTEND CONFIG LIKE 'authentication_chain';
 ```
 
+## 限制安全集成用户的连接数
+
+通过安全集成登录且没有 StarRocks 账户的用户无法设置 `max_user_connections` 属性。这些用户在每个 FE 节点上的连接数由 FE 动态配置项 [`max_external_user_connections`](../../configuration/FE_parameters/log_server_meta.md#max_external_user_connections)（默认 `1000`）限制：
+
+```SQL
+ADMIN SET FRONTEND CONFIG ("max_external_user_connections" = "100");
+```
+
+该限制在每个 FE 节点上单独计数。调小该值不会关闭已有连接。
+
 ## 管理安全集成
 
 ### 修改安全集成

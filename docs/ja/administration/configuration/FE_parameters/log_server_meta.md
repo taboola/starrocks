@@ -859,6 +859,15 @@ ADMIN SET FRONTEND CONFIG ("key" = "value");
 - 説明：FE ノードの HTTPS サーバーがリッスンするポート。
 - 導入時期：v4.0
 
+### `max_external_user_connections`
+
+- デフォルト：1000
+- タイプ：Int
+- 単位：-
+- 変更可能：Yes
+- 説明：StarRocks アカウントを持たないユーザーが各 FE ノードに確立できる最大接続数。`CREATE USER` で作成されずに LDAP、JWT、または OAuth2 セキュリティインテグレーション経由でログインするユーザーに適用されます。ユーザー名が StarRocks アカウントと一致するユーザーは、代わりにそのアカウントの `max_user_connections` プロパティで制限されます。値は正の整数である必要があります。この制限は FE ノードごとに個別にカウントされるため、ユーザーは各 FE でこの数まで接続を保持できます。値を下げても既存の接続は閉じられず、ユーザーの接続数が制限を下回るまで新しい接続が拒否されます。FE ノードの総接続数の制限 [`qe_max_connection`](#qe_max_connection) は引き続き適用されます。
+- 導入時期：-
+
 ### `max_mysql_service_task_threads_num`
 
 - デフォルト：4096

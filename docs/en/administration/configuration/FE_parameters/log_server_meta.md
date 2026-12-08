@@ -868,6 +868,15 @@ This topic introduces the following types of FE configurations:
 - Description: The port on which the HTTPS server in the FE node listens.
 - Introduced in: v4.0
 
+### `max_external_user_connections`
+
+- Default: 1000
+- Type: Int
+- Unit: -
+- Is mutable: Yes
+- Description: The maximum number of connections that a user without a StarRocks account can establish to each FE node. This applies to users who log in through an LDAP, JWT, or OAuth2 security integration without being created by `CREATE USER`. A user whose name matches a StarRocks account is limited by that account's `max_user_connections` property instead. The value must be a positive integer. The limit is counted on each FE node separately, so a user can hold up to this number of connections on every FE. Lowering the value does not close existing connections; it only rejects new ones until the user's count drops below the limit. The total connection limit of the FE node, [`qe_max_connection`](#qe_max_connection), still applies.
+- Introduced in: -
+
 ### `max_mysql_service_task_threads_num`
 
 - Default: 4096

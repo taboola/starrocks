@@ -204,6 +204,16 @@ ADMIN SET FRONTEND CONFIG (
 ADMIN SHOW FRONTEND CONFIG LIKE 'authentication_chain';
 ```
 
+## セキュリティインテグレーションのユーザーの接続数を制限する
+
+StarRocks アカウントを持たずにセキュリティインテグレーション経由でログインするユーザーには、`max_user_connections` プロパティを設定できません。これらのユーザーの各 FE ノードへの接続数は、代わりに FE 動的設定項目 [`max_external_user_connections`](../../configuration/FE_parameters/log_server_meta.md#max_external_user_connections)（デフォルト `1000`）で制限されます：
+
+```SQL
+ADMIN SET FRONTEND CONFIG ("max_external_user_connections" = "100");
+```
+
+この制限は FE ノードごとに個別にカウントされます。値を下げても既存の接続は閉じられません。
+
 ## セキュリティインテグレーションを管理する
 
 ### セキュリティインテグレーションを変更する

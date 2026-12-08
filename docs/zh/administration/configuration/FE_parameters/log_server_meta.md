@@ -867,6 +867,15 @@ ADMIN SET FRONTEND CONFIG ("key" = "value");
 - 描述: FE 节点中 HTTPS 服务器监听的端口。
 - 引入版本: v4.0
 
+### `max_external_user_connections`
+
+- 默认值: 1000
+- 类型: Int
+- 单位: -
+- 是否可变: Yes
+- 描述: 没有 StarRocks 账户的用户在每个 FE 节点上可以建立的最大连接数。适用于通过 LDAP、JWT 或 OAuth2 安全集成登录、且未通过 `CREATE USER` 创建的用户。用户名与某个 StarRocks 账户相同的用户则由该账户的 `max_user_connections` 属性限制。取值必须为正整数。该限制在每个 FE 节点上单独计数，因此用户在每个 FE 上最多可以持有该数量的连接。调小该值不会关闭已有连接，只会拒绝新的连接，直到该用户的连接数低于限制。FE 节点的总连接数限制 [`qe_max_connection`](#qe_max_connection) 仍然生效。
+- 引入版本: -
+
 ### `max_mysql_service_task_threads_num`
 
 - 默认值: 4096
