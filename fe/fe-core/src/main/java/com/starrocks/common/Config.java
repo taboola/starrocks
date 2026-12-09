@@ -1683,6 +1683,11 @@ public class Config extends ConfigBase {
     @ConfField
     public static int qe_max_connection = 4096;
 
+    @ConfField(mutable = true, comment = "The maximum number of connections per FE for a user that has no " +
+            "StarRocks account, such as a user who logs in through an LDAP, JWT or OAuth2 security integration. " +
+            "A user whose name matches a StarRocks account is limited by its max_user_connections property instead.")
+    public static int max_external_user_connections = 1000;
+
     /**
      * Used to limit element num of InPredicate in delete statement.
      */
