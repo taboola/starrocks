@@ -214,6 +214,8 @@ ADMIN SET FRONTEND CONFIG ("max_external_user_connections" = "100");
 
 The limit is counted on each FE node separately. Lowering it does not close existing connections.
 
+If `authentication_ldap_case_insensitive` is `true`, a login typed in a different letter case than the directory entry is counted under the typed name but released under the directory's, so that count never drops. Do not lower this limit until [#85420](https://github.com/StarRocks/starrocks/pull/85420) is merged.
+
 ## Manage security integrations
 
 ### Alter security integration

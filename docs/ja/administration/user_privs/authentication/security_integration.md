@@ -214,6 +214,8 @@ ADMIN SET FRONTEND CONFIG ("max_external_user_connections" = "100");
 
 この制限は FE ノードごとに個別にカウントされます。値を下げても既存の接続は閉じられません。
 
+`authentication_ldap_case_insensitive` が `true` の場合、ディレクトリのエントリと大文字小文字が異なる名前でのログインは、入力した名前で計上されディレクトリ側の名前で解放されるため、その接続数は減りません。[#85420](https://github.com/StarRocks/starrocks/pull/85420) がマージされるまで、この制限を下げないでください。
+
 ## セキュリティインテグレーションを管理する
 
 ### セキュリティインテグレーションを変更する

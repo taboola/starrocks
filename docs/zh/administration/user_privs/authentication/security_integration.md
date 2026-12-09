@@ -214,6 +214,8 @@ ADMIN SET FRONTEND CONFIG ("max_external_user_connections" = "100");
 
 该限制在每个 FE 节点上单独计数。调小该值不会关闭已有连接。
 
+如果 `authentication_ldap_case_insensitive` 为 `true`，以与目录条目大小写不同的用户名登录时，连接按输入的用户名计数，却按目录中的用户名释放，因此该计数不会减少。在 [#85420](https://github.com/StarRocks/starrocks/pull/85420) 合并之前，请不要调小该限制。
+
 ## 管理安全集成
 
 ### 修改安全集成
