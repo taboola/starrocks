@@ -214,7 +214,12 @@ ADMIN SET FRONTEND CONFIG ("max_external_user_connections" = "100");
 
 The limit is counted on each FE node separately. Lowering it does not close existing connections.
 
-If `authentication_ldap_case_insensitive` is `true`, a login typed in a different letter case than the directory entry is counted under the typed name but released under the directory's, so that count never drops. Do not lower this limit until [#85420](https://github.com/StarRocks/starrocks/pull/85420) is merged.
+:::warning
+In versions without the fix from [#85420](https://github.com/StarRocks/starrocks/pull/85420), a connection whose user name changes during authentication is counted under the login name but released under the new name. The login name's count then only grows, until that name can no longer log in to the FE node. Do not lower the limit if either of the following applies:
+
+- `authentication_ldap_case_insensitive` is `true` and users may type their name in a different letter case than the directory entry (in direct-bind mode, with any uppercase letter).
+- A login name can match a StarRocks account only because `_` or `%` in the account name acts as a wildcard (for example, `app-user` matches the account `app_user`).
+:::
 
 ## Manage security integrations
 

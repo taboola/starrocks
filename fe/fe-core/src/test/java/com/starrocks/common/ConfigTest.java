@@ -502,6 +502,8 @@ public class ConfigTest {
     public void testMaxExternalUserConnectionsMustBePositive() throws Exception {
         int original = Config.max_external_user_connections;
         try {
+            Config.setMutableConfig("max_external_user_connections", "1", false, "");
+            Assertions.assertEquals(1, Config.max_external_user_connections);
             Config.setMutableConfig("max_external_user_connections", "20", false, "");
             Assertions.assertEquals(20, Config.max_external_user_connections);
 
