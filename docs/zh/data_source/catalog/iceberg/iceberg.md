@@ -583,6 +583,30 @@ AWS S3 的 `StorageCredentialParams`：
 - 必需：否
 - 描述：您的 IAM 用户的秘密密钥。如果使用基于 IAM 用户的身份验证方法访问 AWS S3，则必须指定此参数。
 
+###### aws.s3.sse.type
+
+- 必需：否
+- 描述：Iceberg 表对象所使用的 S3 服务端加密（Server-Side Encryption）类型。有效值：`none`（默认）和 `sse-c`（使用客户自备密钥的服务端加密，SSE-C）。当表的数据文件和元数据文件使用 SSE-C 加密时，请将其设置为 `sse-c`。SSE-C 仅适用于读操作；SSE-C Catalog 为只读，所有数据写入和 DDL 变更 — INSERT、DELETE、TRUNCATE、CREATE/DROP TABLE、ALTER TABLE（包括 `ALTER TABLE ... EXECUTE` 存储过程）、CREATE/ALTER VIEW 以及 CREATE/DROP DATABASE — 都会被拒绝。SSE-C 需要 TLS 连接，因此 `aws.s3.enable_ssl` 必须为 `true`（默认值），且 `aws.s3.endpoint` 不能使用明文 `http://` 协议。SSE-C 按外部 Catalog 配置，不支持在存储卷（storage volume）上使用。本发行版的 v4.1.7 构建中可用；它不属于上游 StarRocks。
+
+###### aws.s3.sse.customer_key
+
+- 必需：否
+- 描述：用于加密对象的 base64 编码的 256 位 AES 密钥。当 `aws.s3.sse.type` 为 `sse-c` 时必需。该密钥必须与写入对象时使用的密钥一致，否则读取将失败。该值在 `SHOW CREATE CATALOG` 中会被脱敏。
+
+###### aws.s3.sse.customer_key_md5
+
+- 必需：否
+- 描述：客户密钥原始（base64 解码后）字节的 base64 编码 MD5 摘要（S3 要求）。可选；当省略时，StarRocks 会根据 `aws.s3.sse.customer_key` 自动计算。如果提供的值与密钥不匹配，Catalog 创建将失败。
+
+:::note
+
+- `aws.s3.sse.*` 由通用的 AWS 凭证加载器解析，因此 SSE-C 同样会对其他基于 S3 的 Catalog（Hive、Hudi、Delta Lake）以及读取相同对象的 `FILES()` 和 broker load 生效。对于这些场景，读取可以成功，但写入会在 BE 失败，且没有 FE 预检查。
+- SSE-C 由原生 S3 reader 应用。`libhdfs` 回退路径（`fallback_to_hadoop_fs_list` 包含 `s3://` 或 `s3a://`）不会发送 SSE-C 请求头，因此经由该路径的读取会失败。
+- 解密后的内容可能会缓存在本地节点：BE 本地 DataCache 保存解密后的数据文件块，FE `IcebergCachingFileIO` 保存解密后的 Iceberg 元数据文件（一个 JVM 级别的内存缓存，以及一个可选的磁盘缓存）。这些缓存以文件路径为键，因此缓存命中时会跳过 S3 的每次请求客户密钥校验——另一个 Catalog，或在 `ALTER CATALOG` 更换密钥后的同一个 Catalog，可能读取到已缓存的解密内容。这些缓存是全局的，而非按 Catalog 划分；可用的开关为 BE `datacache_enable` / 会话变量 `enable_scan_datacache`（数据）和 FE `enable_iceberg_metadata_disk_cache`（元数据磁盘缓存）。
+- 请勿在读取 SSE-C Catalog 的 BE/CN 节点上启用 AWS SDK 的 trace/debug 日志（`aws_sdk_logging_trace_enabled`）：SDK 会将请求头（包含客户密钥）记录到日志中。
+
+:::
+
 有关如何选择访问 AWS S3 的身份验证方法以及如何在 AWS IAM 控制台中配置访问控制策略的信息，请参见 [访问 AWS S3 的身份验证参数](../../../integrations/csp_auth/authenticate_to_aws_resources.md#authentication-parameters-for-accessing-aws-s3)。
 
 </TabItem>
@@ -608,6 +632,12 @@ AWS S3 的 `StorageCredentialParams`：
 "aws.s3.access_key" = "<iam_user_access_key>",
 "aws.s3.secret_key" = "<iam_user_secret_key>"
 ```
+
+:::note
+
+SSE-C（`aws.s3.sse.type = sse-c`）需要 TLS，不能与 `aws.s3.enable_ssl = false` 一起使用。要在 MinIO 或其他 S3 兼容系统上读取 SSE-C 表，请启用 TLS（`aws.s3.enable_ssl = true`）。
+
+:::
 
 MinIO 和其他 S3 兼容系统的 `StorageCredentialParams`：
 

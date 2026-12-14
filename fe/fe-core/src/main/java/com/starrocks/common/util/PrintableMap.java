@@ -44,6 +44,12 @@ public class PrintableMap<K, V> {
         SENSITIVE_KEY.add("fs.s3a.secret.key");
         SENSITIVE_KEY.add("aws.s3.access_key");
         SENSITIVE_KEY.add("aws.s3.secret_key");
+        SENSITIVE_KEY.add("aws.s3.sse.customer_key");
+        // The SSE-C key also travels under the Hadoop S3A key and the Iceberg-native S3FileIO key (bare and
+        // under the iceberg.catalog. prefix); redact every spelling it can appear as.
+        SENSITIVE_KEY.add("fs.s3a.encryption.key");
+        SENSITIVE_KEY.add("s3.sse.key");
+        SENSITIVE_KEY.add("iceberg.catalog.s3.sse.key");
         SENSITIVE_KEY.add("aws.glue.access_key");
         SENSITIVE_KEY.add("aws.glue.secret_key");
         SENSITIVE_KEY.add("fs.oss.accessKeyId");

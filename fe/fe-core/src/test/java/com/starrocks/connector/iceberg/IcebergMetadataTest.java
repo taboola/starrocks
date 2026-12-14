@@ -270,6 +270,112 @@ public class IcebergMetadataTest extends TableTestBase {
     }
 
     @Test
+    public void testTruncateAndMetadataDeleteRejectedForSseC() {
+        // SSE-C is read-only; the metadata-only TRUNCATE and DELETE paths (which bypass the sinks) must reject
+        // it. The catalog here has no static AWS credentials, so SSE-C is detected from the catalog properties.
+        Map<String, String> config = new HashMap<>(DEFAULT_CONFIG);
+        config.put("aws.s3.sse.type", "sse-c");
+        IcebergCatalogProperties sseCProperties = new IcebergCatalogProperties(config);
+        IcebergHiveCatalog icebergHiveCatalog =
+                new IcebergHiveCatalog(CATALOG_NAME, new Configuration(), DEFAULT_CONFIG);
+        IcebergMetadata metadata = new IcebergMetadata(CATALOG_NAME, HDFS_ENVIRONMENT, icebergHiveCatalog,
+                Executors.newSingleThreadExecutor(), sseCProperties);
+        StarRocksConnectorException truncateError = Assertions.assertThrows(StarRocksConnectorException.class,
+                () -> metadata.truncateTable(null, connectContext));
+        Assertions.assertTrue(truncateError.getMessage().contains("SSE-C"));
+        Assertions.assertThrows(StarRocksConnectorException.class,
+                () -> metadata.executeMetadataDelete(null, null, connectContext));
+
+        // The guard also fires for the Iceberg-native / server-vended s3.sse.type = custom spelling.
+        Map<String, String> nativeConfig = new HashMap<>(DEFAULT_CONFIG);
+        nativeConfig.put("s3.sse.type", "custom");
+        IcebergMetadata nativeMetadata = new IcebergMetadata(CATALOG_NAME, HDFS_ENVIRONMENT,
+                new IcebergHiveCatalog(CATALOG_NAME, new Configuration(), DEFAULT_CONFIG),
+                Executors.newSingleThreadExecutor(), new IcebergCatalogProperties(nativeConfig));
+        Assertions.assertThrows(StarRocksConnectorException.class,
+                () -> nativeMetadata.truncateTable(null, connectContext));
+    }
+
+    @Test
+    public void testCatalogPropertiesRequestSseC() {
+        Assertions.assertFalse(IcebergUtil.catalogPropertiesRequestSseC(null));
+        Assertions.assertFalse(IcebergUtil.catalogPropertiesRequestSseC(new HashMap<>()));
+        Map<String, String> none = new HashMap<>();
+        none.put("aws.s3.sse.type", "none");
+        Assertions.assertFalse(IcebergUtil.catalogPropertiesRequestSseC(none));
+        Map<String, String> awsStyle = new HashMap<>();
+        awsStyle.put("aws.s3.sse.type", "sse-c");
+        Assertions.assertTrue(IcebergUtil.catalogPropertiesRequestSseC(awsStyle));
+        Map<String, String> nativeLower = new HashMap<>();
+        nativeLower.put("s3.sse.type", "custom");
+        Assertions.assertTrue(IcebergUtil.catalogPropertiesRequestSseC(nativeLower));
+        Map<String, String> nativeUpper = new HashMap<>();
+        nativeUpper.put("s3.sse.type", "CUSTOM");
+        Assertions.assertTrue(IcebergUtil.catalogPropertiesRequestSseC(nativeUpper));
+        // The native type is also accepted with the iceberg.catalog. prefix a user passes at CREATE CATALOG, so
+        // the stored catalog properties detect it for every catalog type (not only the REST server-merged map).
+        Map<String, String> nativePrefixed = new HashMap<>();
+        nativePrefixed.put("iceberg.catalog.s3.sse.type", "custom");
+        Assertions.assertTrue(IcebergUtil.catalogPropertiesRequestSseC(nativePrefixed));
+    }
+
+    @Test
+    public void testSseCReadOnlyGuardCoversViewsAlterAndDatabases() {
+        // SSE-C catalogs are read-only: ALTER TABLE, CREATE/ALTER VIEW and CREATE/DROP DATABASE must all be
+        // rejected too, not only CREATE/DROP/TRUNCATE TABLE and metadata DELETE. The catalog has no static AWS
+        // credentials, so SSE-C is detected from the catalog properties. Each guard runs before the statement is
+        // dereferenced, so a null statement surfaces the rejection rather than a NullPointerException.
+        Map<String, String> config = new HashMap<>(DEFAULT_CONFIG);
+        config.put("aws.s3.sse.type", "sse-c");
+        IcebergMetadata metadata = new IcebergMetadata(CATALOG_NAME, HDFS_ENVIRONMENT,
+                new IcebergHiveCatalog(CATALOG_NAME, new Configuration(), DEFAULT_CONFIG),
+                Executors.newSingleThreadExecutor(), new IcebergCatalogProperties(config));
+
+        Assertions.assertThrows(StarRocksConnectorException.class, () -> metadata.createTable(connectContext, null));
+        Assertions.assertThrows(StarRocksConnectorException.class, () -> metadata.alterTable(connectContext, null));
+        Assertions.assertThrows(StarRocksConnectorException.class, () -> metadata.createView(connectContext, null));
+        Assertions.assertThrows(StarRocksConnectorException.class, () -> metadata.alterView(connectContext, null));
+        Assertions.assertThrows(StarRocksConnectorException.class,
+                () -> metadata.createDb(connectContext, "db", new HashMap<>()));
+        Assertions.assertThrows(StarRocksConnectorException.class,
+                () -> metadata.dropDb(connectContext, "db", true));
+    }
+
+    @Test
+    public void testSseCDropTableGuardRejectsLiveTableButNotMissingTable() {
+        // The DROP TABLE guard sits below the view dispatch and the missing-table handling, so it still rejects a
+        // real DROP TABLE but no longer blocks DROP VIEW, DROP TABLE IF EXISTS on a missing table, or the
+        // unreadable-metadata cleanup (all of which short-circuit before the guard).
+        Map<String, String> config = new HashMap<>(DEFAULT_CONFIG);
+        config.put("aws.s3.sse.type", "sse-c");
+        IcebergMetadata metadata = new IcebergMetadata(CATALOG_NAME, HDFS_ENVIRONMENT,
+                new IcebergHiveCatalog(CATALOG_NAME, new Configuration(), DEFAULT_CONFIG),
+                Executors.newSingleThreadExecutor(), new IcebergCatalogProperties(config));
+        DropTableStmt dropStmt = new DropTableStmt(false,
+                new TableRef(QualifiedName.of(Lists.newArrayList(CATALOG_NAME, "iceberg_db", "table1")), null,
+                        NodePosition.ZERO), true);
+
+        // A real, live table: the guard still rejects DROP TABLE.
+        new MockUp<IcebergMetadata>() {
+            @Mock
+            Table getTable(ConnectContext context, String dbName, String tblName) {
+                return new IcebergTable(1, "table1", CATALOG_NAME, CATALOG_NAME, "iceberg_db",
+                        "table1", "", Lists.newArrayList(), mockedNativeTableA, Maps.newHashMap());
+            }
+        };
+        Assertions.assertThrows(StarRocksConnectorException.class, () -> metadata.dropTable(connectContext, dropStmt));
+
+        // A missing table (DROP TABLE IF EXISTS): dropTable returns early, before the guard, so it is not rejected.
+        new MockUp<IcebergMetadata>() {
+            @Mock
+            Table getTable(ConnectContext context, String dbName, String tblName) {
+                return null;
+            }
+        };
+        Assertions.assertDoesNotThrow(() -> metadata.dropTable(connectContext, dropStmt));
+    }
+
+    @Test
     public void testGetVersionCommitTimeMillis() {
         IcebergHiveCatalog icebergHiveCatalog = new IcebergHiveCatalog(CATALOG_NAME, new Configuration(), DEFAULT_CONFIG);
         IcebergMetadata metadata = new IcebergMetadata(CATALOG_NAME, HDFS_ENVIRONMENT, icebergHiveCatalog,

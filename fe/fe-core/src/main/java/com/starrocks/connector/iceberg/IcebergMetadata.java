@@ -74,6 +74,7 @@ import com.starrocks.connector.metadata.MetadataTableType;
 import com.starrocks.connector.share.iceberg.SerializableTable;
 import com.starrocks.connector.statistics.StatisticsUtils;
 import com.starrocks.credential.CloudConfiguration;
+import com.starrocks.credential.aws.AwsCloudConfiguration;
 import com.starrocks.metric.ConnectorMetricsMgr;
 import com.starrocks.metric.MetricRepo;
 import com.starrocks.qe.ConnectContext;
@@ -294,6 +295,7 @@ public class IcebergMetadata implements ConnectorMetadata {
 
     @Override
     public void createDb(ConnectContext context, String dbName, Map<String, String> properties) throws AlreadyExistsException {
+        rejectMutationIfSseC("CREATE DATABASE");
         if (dbExists(context, dbName)) {
             throw new AlreadyExistsException("Database Already Exists");
         }
@@ -303,6 +305,7 @@ public class IcebergMetadata implements ConnectorMetadata {
 
     @Override
     public void dropDb(ConnectContext context, String dbName, boolean isForceDrop) throws MetaNotFoundException {
+        rejectMutationIfSseC("DROP DATABASE");
         context.getCurrentWarehouseName();
 
         if (listTableNames(context, dbName).size() != 0) {
@@ -337,6 +340,7 @@ public class IcebergMetadata implements ConnectorMetadata {
 
     @Override
     public boolean createTable(ConnectContext context, CreateTableStmt stmt) throws DdlException {
+        rejectMutationIfSseC("CREATE TABLE");
         String dbName = stmt.getDbName();
         String tableName = stmt.getTableName();
 
@@ -361,6 +365,7 @@ public class IcebergMetadata implements ConnectorMetadata {
 
     @Override
     public void createView(ConnectContext context, CreateViewStmt stmt) throws DdlException {
+        rejectMutationIfSseC("CREATE VIEW");
         String dbName = stmt.getDbName();
         String viewName = stmt.getTable();
 
@@ -386,6 +391,7 @@ public class IcebergMetadata implements ConnectorMetadata {
 
     @Override
     public void alterView(ConnectContext context, AlterViewStmt stmt) throws StarRocksException {
+        rejectMutationIfSseC("ALTER VIEW");
         String dbName = stmt.getDbName();
         String viewName = stmt.getTable();
 
@@ -408,6 +414,9 @@ public class IcebergMetadata implements ConnectorMetadata {
 
     @Override
     public ShowResultSet alterTable(ConnectContext context, AlterTableStmt stmt) throws StarRocksException {
+        // One guard covers every ALTER TABLE clause and every ALTER TABLE ... EXECUTE procedure, since they all
+        // route through IcebergAlterTableExecutor below.
+        rejectMutationIfSseC("ALTER TABLE");
         String dbName = stmt.getDbName();
         String tableName = stmt.getTableName();
         org.apache.iceberg.Table table = icebergCatalog.getTable(context, dbName, tableName);
@@ -440,8 +449,30 @@ public class IcebergMetadata implements ConnectorMetadata {
         return resultSet;
     }
 
+    // SSE-C catalogs are read-only: every mutation is rejected. INSERT/DELETE through a sink are rejected in
+    // getVendedCloudConfigurationForWrite; every mutation that does not go through a sink is rejected here -
+    // CREATE/DROP DATABASE, CREATE/DROP/TRUNCATE TABLE, ALTER TABLE (all clauses and EXECUTE procedures),
+    // CREATE/ALTER VIEW, and the metadata DELETE - so the read-only policy is consistent across the catalog.
+    // (DROP TABLE is guarded at the actual-drop site, not here, so it still tolerates DROP VIEW, a missing
+    // table under IF EXISTS, and the unreadable-metadata cleanup.)
+    private void rejectMutationIfSseC(String operation) {
+        // A static-credentials catalog carries SSE-C on its typed configuration; a REST vended-credentials
+        // catalog's typed configuration is CloudType.DEFAULT, so also check the original catalog properties
+        // (which may spell SSE-C as aws.s3.sse.* or the Iceberg-native s3.sse.type = custom).
+        CloudConfiguration cloudConfiguration = getCloudConfiguration();
+        boolean sseCEnabled = (cloudConfiguration instanceof AwsCloudConfiguration
+                && ((AwsCloudConfiguration) cloudConfiguration).isEnableSseC())
+                || (catalogProperties != null
+                        && IcebergUtil.catalogPropertiesRequestSseC(catalogProperties.getProperties()));
+        if (sseCEnabled) {
+            throw new StarRocksConnectorException(
+                    "%s is not supported on SSE-C encrypted Iceberg tables; SSE-C applies to reads only.", operation);
+        }
+    }
+
     @Override
     public void truncateTable(TruncateTableStmt truncateTableStmt, ConnectContext context) {
+        rejectMutationIfSseC("TRUNCATE TABLE");
         String dbName = truncateTableStmt.getDbName();
         String tableName = truncateTableStmt.getTblName();
         org.apache.iceberg.Table table = icebergCatalog.getTable(context, dbName, tableName);
@@ -609,6 +640,7 @@ public class IcebergMetadata implements ConnectorMetadata {
      */
     @Override
     public void executeMetadataDelete(Table table, ScalarOperator predicate, ConnectContext context) {
+        rejectMutationIfSseC("DELETE");
         IcebergTable icebergTable = (IcebergTable) table;
         org.apache.iceberg.Table nativeTbl = icebergTable.getNativeTable();
         String dbName = icebergTable.getCatalogDBName();
@@ -783,6 +815,10 @@ public class IcebergMetadata implements ConnectorMetadata {
             return;
         }
 
+        // Reject only an actual DROP TABLE of a live table. Placed here, after the view dispatch, the missing-
+        // metadata recovery and the not-found short-circuit above, so it does not block DROP VIEW,
+        // DROP TABLE IF EXISTS on a missing table, or the catalog-entry cleanup for an unreadable table.
+        rejectMutationIfSseC("DROP TABLE");
         icebergCatalog.dropTable(context, stmt.getDbName(), stmt.getTableName(), stmt.isForceDrop());
         tables.remove(TableIdentifier.of(stmt.getDbName(), stmt.getTableName()));
         StatisticUtils.dropStatisticsAfterDropTable(icebergTable);
