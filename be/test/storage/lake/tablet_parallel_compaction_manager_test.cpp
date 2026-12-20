@@ -4849,6 +4849,11 @@ TEST_F(TabletParallelCompactionManagerTest, test_parked_token_is_returned_at_sea
 
     _manager->cleanup_tablet(tablet_id, txn_id);
     EXPECT_EQ(1, released);
+
+    // Finish the sibling so the RPC completes and the callback drops the contexts it holds.
+    callback->finish_task(
+            std::make_unique<CompactionTaskContext>(txn_id, tablet_id + 1, version, false, true, callback));
+    EXPECT_TRUE(closure.is_finished());
 }
 
 // finish_task() can fail before it accepts the merged context (its allocations come first). The sealer
