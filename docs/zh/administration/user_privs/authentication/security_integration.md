@@ -204,6 +204,23 @@ ADMIN SET FRONTEND CONFIG (
 ADMIN SHOW FRONTEND CONFIG LIKE 'authentication_chain';
 ```
 
+## 限制安全集成用户的连接数
+
+通过安全集成登录且没有 StarRocks 账户的用户无法设置 `max_user_connections` 属性。这些用户在每个 FE 节点上的连接数由 FE 动态配置项 [`max_external_user_connections`](../../configuration/FE_parameters/log_server_meta.md#max_external_user_connections)（默认 `1000`）限制：
+
+```SQL
+ADMIN SET FRONTEND CONFIG ("max_external_user_connections" = "100");
+```
+
+该限制在每个 FE 节点上单独计数。调小该值不会关闭已有连接。
+
+:::warning
+在不包含 [#85420](https://github.com/StarRocks/starrocks/pull/85420) 修复的版本中，如果连接的用户名在认证过程中发生变化，该连接按登录名计数，却按变化后的用户名释放。登录名的计数因此只增不减，直到该登录名无法再登录该 FE 节点。符合以下任一情况时，请不要调小该限制：
+
+- `authentication_ldap_case_insensitive` 为 `true`，且用户可能以与目录条目大小写不同的用户名登录（直接绑定模式下，为包含大写字母的用户名）。
+- 登录名仅因账户名中的 `_` 或 `%` 被当作通配符而匹配到某个 StarRocks 账户（例如 `app-user` 匹配账户 `app_user`）。
+:::
+
 ## 管理安全集成
 
 ### 修改安全集成

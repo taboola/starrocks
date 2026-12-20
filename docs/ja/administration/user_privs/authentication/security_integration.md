@@ -204,6 +204,23 @@ ADMIN SET FRONTEND CONFIG (
 ADMIN SHOW FRONTEND CONFIG LIKE 'authentication_chain';
 ```
 
+## セキュリティインテグレーションのユーザーの接続数を制限する
+
+StarRocks アカウントを持たずにセキュリティインテグレーション経由でログインするユーザーには、`max_user_connections` プロパティを設定できません。これらのユーザーの各 FE ノードへの接続数は、代わりに FE 動的設定項目 [`max_external_user_connections`](../../configuration/FE_parameters/log_server_meta.md#max_external_user_connections)（デフォルト `1000`）で制限されます：
+
+```SQL
+ADMIN SET FRONTEND CONFIG ("max_external_user_connections" = "100");
+```
+
+この制限は FE ノードごとに個別にカウントされます。値を下げても既存の接続は閉じられません。
+
+:::warning
+[#85420](https://github.com/StarRocks/starrocks/pull/85420) の修正を含まないバージョンでは、認証中にユーザー名が変わる接続は、ログイン名で計上され、変更後の名前で解放されます。そのためログイン名の接続数は増え続け、最終的にその名前では FE ノードにログインできなくなります。次のいずれかに該当する場合は、この制限を下げないでください。
+
+- `authentication_ldap_case_insensitive` が `true` で、ユーザーがディレクトリのエントリと大文字小文字が異なる名前（直接バインドモードでは大文字を含む名前）でログインする可能性がある。
+- アカウント名の `_` または `%` がワイルドカードとして働くことでのみ、ログイン名が StarRocks アカウントに一致する（例：`app-user` がアカウント `app_user` に一致する）。
+:::
+
 ## セキュリティインテグレーションを管理する
 
 ### セキュリティインテグレーションを変更する

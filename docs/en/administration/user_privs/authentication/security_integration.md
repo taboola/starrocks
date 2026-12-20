@@ -204,6 +204,23 @@ You can check the value of `authentication_chain` using the following statement:
 ADMIN SHOW FRONTEND CONFIG LIKE 'authentication_chain';
 ```
 
+## Limit connections of users from a security integration
+
+Users who log in through a security integration without a StarRocks account cannot be given the `max_user_connections` property. Their number of connections to each FE node is limited by the FE dynamic configuration item [`max_external_user_connections`](../../configuration/FE_parameters/log_server_meta.md#max_external_user_connections) (default `1000`) instead:
+
+```SQL
+ADMIN SET FRONTEND CONFIG ("max_external_user_connections" = "100");
+```
+
+The limit is counted on each FE node separately. Lowering it does not close existing connections.
+
+:::warning
+In versions without the fix from [#85420](https://github.com/StarRocks/starrocks/pull/85420), a connection whose user name changes during authentication is counted under the login name but released under the new name. The login name's count then only grows, until that name can no longer log in to the FE node. Do not lower the limit if either of the following applies:
+
+- `authentication_ldap_case_insensitive` is `true` and users may type their name in a different letter case than the directory entry (in direct-bind mode, with any uppercase letter).
+- A login name can match a StarRocks account only because `_` or `%` in the account name acts as a wildcard (for example, `app-user` matches the account `app_user`).
+:::
+
 ## Manage security integrations
 
 ### Alter security integration
