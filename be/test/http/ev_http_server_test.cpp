@@ -16,6 +16,7 @@
 
 #include <fcntl.h>
 #include <gtest/gtest.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -23,6 +24,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <future>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -288,9 +290,11 @@ TEST_F(EvHttpServerTest, stop_right_after_start_repeated) {
 // requires join() to return. The held worker is either before publishing its listener
 // ("EvHttpServer::worker:before_publish") or published but not yet in the event loop
 // ("EvHttpServer::worker:before_dispatch"). Worker 0 listens on a dup of _server_fd, workers
-// 1..N-1 on their own SO_REUSEPORT fd. Also checks that no fd handed to libevent is closed twice,
-// see verify_join_does_not_close_foreign_fds.
-static void verify_stop_with_held_worker(const char* held_point, int num_workers, int held_worker) {
+// 1..N-1 on their own SO_REUSEPORT fd; `expect_own_listener` is what the held worker must have
+// selected, so a reuseport test cannot pass on the dup fallback. Also checks that no fd handed to
+// libevent is closed twice, see verify_join_does_not_close_foreign_fds.
+static void verify_stop_with_held_worker(const char* held_point, int num_workers, int held_worker,
+                                         bool expect_own_listener) {
     // Shared with the sync point callbacks, which can outlive the test if join() hangs.
     struct State {
         std::mutex mutex;
@@ -298,6 +302,7 @@ static void verify_stop_with_held_worker(const char* held_point, int num_workers
         bool reached = false;
         bool released = false;
         std::vector<int> foreign_fds;
+        std::map<int, bool> own_listener; // worker -> has its own SO_REUSEPORT listener
 
         void release() {
             std::lock_guard<std::mutex> l(mutex);
@@ -307,6 +312,11 @@ static void verify_stop_with_held_worker(const char* held_point, int num_workers
     };
     auto state = std::make_shared<State>();
 
+    SyncPoint::GetInstance()->SetCallBack("EvHttpServer::worker:listener_selected", [state](void* arg) {
+        const auto* choice = static_cast<std::pair<int, bool>*>(arg);
+        std::lock_guard<std::mutex> l(state->mutex);
+        state->own_listener[choice->first] = choice->second;
+    });
     SyncPoint::GetInstance()->SetCallBack(held_point, [state, held_worker](void* arg) {
         if (*static_cast<int*>(arg) != held_worker) return;
         std::unique_lock<std::mutex> l(state->mutex);
@@ -326,6 +336,7 @@ static void verify_stop_with_held_worker(const char* held_point, int num_workers
         state->release();
         SyncPoint::GetInstance()->DisableProcessing();
         SyncPoint::GetInstance()->ClearCallBack(held_point);
+        SyncPoint::GetInstance()->ClearCallBack("EvHttpServer::worker:listener_selected");
         SyncPoint::GetInstance()->ClearCallBack("EvHttpServer::join:before_evhttp_free");
     });
 
@@ -335,6 +346,9 @@ static void verify_stop_with_held_worker(const char* held_point, int num_workers
     {
         std::unique_lock<std::mutex> l(state->mutex);
         ASSERT_TRUE(state->cv.wait_for(l, std::chrono::seconds(5), [&] { return state->reached; }));
+        // The listener is selected before any held point, so the entry exists by now.
+        ASSERT_EQ(1, state->own_listener.count(held_worker));
+        EXPECT_EQ(expect_own_listener, state->own_listener[held_worker]);
     }
 
     server->stop();
@@ -358,27 +372,62 @@ static void verify_stop_with_held_worker(const char* held_point, int num_workers
 }
 
 TEST_F(EvHttpServerTest, stop_before_publish_dup_fd_worker) {
-    verify_stop_with_held_worker("EvHttpServer::worker:before_publish", 4, 0);
+    verify_stop_with_held_worker("EvHttpServer::worker:before_publish", 4, 0, false);
 }
 
 TEST_F(EvHttpServerTest, stop_before_publish_reuseport_worker) {
-    verify_stop_with_held_worker("EvHttpServer::worker:before_publish", 4, 3);
+    verify_stop_with_held_worker("EvHttpServer::worker:before_publish", 4, 3, true);
 }
 
 TEST_F(EvHttpServerTest, stop_before_publish_single_worker) {
-    verify_stop_with_held_worker("EvHttpServer::worker:before_publish", 1, 0);
+    verify_stop_with_held_worker("EvHttpServer::worker:before_publish", 1, 0, false);
 }
 
 TEST_F(EvHttpServerTest, stop_before_dispatch_dup_fd_worker) {
-    verify_stop_with_held_worker("EvHttpServer::worker:before_dispatch", 4, 0);
+    verify_stop_with_held_worker("EvHttpServer::worker:before_dispatch", 4, 0, false);
 }
 
 TEST_F(EvHttpServerTest, stop_before_dispatch_reuseport_worker) {
-    verify_stop_with_held_worker("EvHttpServer::worker:before_dispatch", 4, 3);
+    verify_stop_with_held_worker("EvHttpServer::worker:before_dispatch", 4, 3, true);
 }
 
 TEST_F(EvHttpServerTest, stop_before_dispatch_single_worker) {
-    verify_stop_with_held_worker("EvHttpServer::worker:before_dispatch", 1, 0);
+    verify_stop_with_held_worker("EvHttpServer::worker:before_dispatch", 1, 0, false);
+}
+
+// A wake pipe that cannot be created fails start() after _bind() opened the listener. join() is
+// not called then, so start() itself must release the listener: connecting to the port must be refused.
+TEST_F(EvHttpServerTest, start_failure_releases_listener) {
+    std::atomic<int> pipe_calls{0};
+    SyncPoint::GetInstance()->SetCallBack("EvHttpServer::start:inject_wake_pipe_failure", [&](void* arg) {
+        // the second worker's pipe fails, so the first one has to be rolled back as well
+        if (pipe_calls.fetch_add(1) == 1) *static_cast<bool*>(arg) = true;
+    });
+    SyncPoint::GetInstance()->EnableProcessing();
+    DeferOp defer([&]() {
+        SyncPoint::GetInstance()->DisableProcessing();
+        SyncPoint::GetInstance()->ClearCallBack("EvHttpServer::start:inject_wake_pipe_failure");
+    });
+
+    EvHttpServer server(0, 4);
+    Status st = server.start();
+    ASSERT_FALSE(st.ok());
+    EXPECT_NE(std::string::npos, st.message().find("wake pipe")) << st.to_string();
+    EXPECT_EQ(2, pipe_calls.load());
+    const int port = server.get_real_port();
+    ASSERT_GT(port, 0);
+
+    int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_GE(fd, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    const int rc = ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    const int err = errno;
+    ::close(fd);
+    EXPECT_EQ(-1, rc) << "the listener is still open on port " << port;
+    EXPECT_EQ(ECONNREFUSED, err);
 }
 
 // --------- AuthVerifier wiring (added with the HTTP-auth framework) ---------

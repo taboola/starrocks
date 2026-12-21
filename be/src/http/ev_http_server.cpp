@@ -163,6 +163,12 @@ static int open_listen_socket(const butil::EndPoint& point, bool reuse_port) {
 
 // Creates a non-blocking, close-on-exec pipe. Returns false with errno set on failure.
 static bool open_wake_pipe(int fds[2]) {
+    bool inject_failure = false;
+    TEST_SYNC_POINT_CALLBACK("EvHttpServer::start:inject_wake_pipe_failure", &inject_failure);
+    if (inject_failure) {
+        errno = EMFILE;
+        return false;
+    }
     if (::pipe(fds) != 0) {
         return false;
     }
@@ -233,6 +239,9 @@ Status EvHttpServer::start() {
             }
             _wake_read_fds.clear();
             _wake_write_fds.clear();
+            // join() is not called after a failed start(), so release the listener _bind() opened.
+            ::close(_server_fd);
+            _server_fd = -1;
             return Status::InternalError(ss.str());
         }
         _wake_read_fds.push_back(fds[0]);
@@ -306,6 +315,9 @@ Status EvHttpServer::start() {
                     return;
                 }
             }
+
+            [[maybe_unused]] std::pair<int, bool> listener_choice(i, own_listener);
+            TEST_SYNC_POINT_CALLBACK("EvHttpServer::worker:listener_selected", &listener_choice);
 
             auto res = evhttp_accept_socket(http, worker_fd);
             if (res < 0) {
