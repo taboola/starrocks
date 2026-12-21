@@ -54,6 +54,7 @@ INSERT INTO t3 VALUES (1, 'beijing', 20, '2024-01-01'), (2, 'guangdong', 20, '20
 -- case1: partition by province and base table only contains multi values
 create materialized view test_mv1
 partition by province 
+REFRESH DEFERRED MANUAL
 distributed by hash(dt, province) buckets 10 
 PROPERTIES (
 "replication_num" = "1"
@@ -99,6 +100,7 @@ drop materialized view test_mv1;
 -- case2: partition by province and base table only contains single values
 create materialized view test_mv1
 partition by province 
+REFRESH DEFERRED MANUAL
 distributed by hash(dt, province) buckets 10 
 PROPERTIES (
 "replication_num" = "1"

@@ -162,6 +162,10 @@ SELECT count(1) FROM test_mv1 where c0 = 10 or c1 = 10;
 -- result:
 41
 -- !result
+function: wait_db_transaction_finish("test_mv_with_index", 60)
+-- result:
+None
+-- !result
 DROP database test_mv_with_index;
 -- result:
 -- !result
