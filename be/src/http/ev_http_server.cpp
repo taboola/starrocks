@@ -98,6 +98,10 @@ static void on_request(struct evhttp_request* ev_req, void* arg) {
     request->handler()->handle(request);
 }
 
+static void on_wake(evutil_socket_t, short, void* arg) {
+    event_base_loopbreak(static_cast<struct event_base*>(arg));
+}
+
 static int on_header(struct evhttp_request* ev_req, void* param) {
     auto* server = (EvHttpServer*)ev_req->on_complete_cb_arg;
     return server->on_header(ev_req);
@@ -157,6 +161,23 @@ static int open_listen_socket(const butil::EndPoint& point, bool reuse_port) {
     return fd;
 }
 
+// Creates a non-blocking, close-on-exec pipe. Returns false with errno set on failure.
+static bool open_wake_pipe(int fds[2]) {
+    if (::pipe(fds) != 0) {
+        return false;
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (::fcntl(fds[i], F_SETFD, FD_CLOEXEC) != 0 || butil::make_non_blocking(fds[i]) != 0) {
+            int saved = errno;
+            ::close(fds[0]);
+            ::close(fds[1]);
+            errno = saved;
+            return false;
+        }
+    }
+    return true;
+}
+
 EvHttpServer::EvHttpServer(int port, int num_workers) : _port(port), _num_workers(num_workers), _real_port(0) {
     _host = BackendOptions::get_service_bind_address();
     DCHECK_GT(_num_workers, 0);
@@ -200,15 +221,43 @@ Status EvHttpServer::start() {
     }
 
     for (int i = 0; i < _num_workers; ++i) {
+        int fds[2];
+        if (!open_wake_pipe(fds)) {
+            std::stringstream ss;
+            ss << "Failed to create a wake pipe for http worker " << i << ", error: " << errno_to_string(errno);
+            for (int fd : _wake_read_fds) {
+                ::close(fd);
+            }
+            for (int fd : _wake_write_fds) {
+                ::close(fd);
+            }
+            _wake_read_fds.clear();
+            _wake_write_fds.clear();
+            return Status::InternalError(ss.str());
+        }
+        _wake_read_fds.push_back(fds[0]);
+        _wake_write_fds.push_back(fds[1]);
+    }
+
+    for (int i = 0; i < _num_workers; ++i) {
         auto worker = [this, listen_point, reuseport_enabled, i]() {
             struct event_base* base = event_base_new();
             if (base == nullptr) {
                 LOG(WARNING) << "Couldn't create an event_base.";
                 return;
             }
+            // Breaks the loop from its own thread when stop() writes to the wake pipe. Freed by join().
+            struct event* wake_event = event_new(base, _wake_read_fds[i], EV_READ | EV_PERSIST, on_wake, base);
             pthread_rwlock_wrlock(&_rw_lock);
             _event_bases.push_back(base);
+            if (wake_event != nullptr) {
+                _wake_events.push_back(wake_event);
+            }
             pthread_rwlock_unlock(&_rw_lock);
+            if (wake_event == nullptr || event_add(wake_event, nullptr) != 0) {
+                LOG(WARNING) << "Worker " << i << ": couldn't register the wake event.";
+                return;
+            }
 
             /* Create a new evhttp object to handle requests. */
             struct evhttp* http = evhttp_new(base);
@@ -271,16 +320,26 @@ Status EvHttpServer::start() {
                 ::close(worker_fd);
                 return;
             }
-            if (own_listener) {
+            // Publish the listener and check _stopping under one lock, so that either stop() sees the fd
+            // or this worker sees _stopping. The evhttp already owns the listener and join() frees it,
+            // so a worker that was stopped before dispatching just returns.
+            TEST_SYNC_POINT_CALLBACK("EvHttpServer::worker:before_publish", const_cast<int*>(&i));
+            pthread_rwlock_wrlock(&_rw_lock);
+            const bool stopping = _stopping;
+            if (!stopping && own_listener) {
                 // Tracked only so that stop() can shutdown() it; libevent closes it.
-                pthread_rwlock_wrlock(&_rw_lock);
                 _worker_fds.push_back(worker_fd);
-                pthread_rwlock_unlock(&_rw_lock);
+            }
+            pthread_rwlock_unlock(&_rw_lock);
+            if (stopping) {
+                return;
             }
 
             evhttp_set_newreqcb(http, on_connection, this);
             evhttp_set_gencb(http, on_request, this);
 
+            // A stop() after the check above is not lost: it leaves a byte in the wake pipe.
+            TEST_SYNC_POINT_CALLBACK("EvHttpServer::worker:before_dispatch", const_cast<int*>(&i));
             event_base_dispatch(base);
         };
         _workers.emplace_back(worker);
@@ -290,26 +349,26 @@ Status EvHttpServer::start() {
 }
 
 void EvHttpServer::stop() {
-    // break the base to stop the event
-    for (auto base : _event_bases) {
-        event_base_loopbreak(base);
-    }
-
-    // shutdown the socket to wake up the epoll_wait
-    shutdown(_server_fd, SHUT_RDWR);
-    // Per-worker SO_REUSEPORT listeners need their own shutdown, otherwise
-    // their event_base_dispatch will not unblock from epoll_wait and join()
-    // will hang.
-    //
-    // Snapshot _worker_fds under the lock so we don't race with workers that
-    // are still finishing setup in start() and appending their fd. Any fd
-    // published after this snapshot belongs to a worker whose event_base has
-    // not yet entered dispatch — its own dispatch loop will see the loopbreak
-    // set above and exit immediately, so a missed shutdown there is harmless.
+    // Snapshot under the lock; workers publishing their listener after this see _stopping and do not dispatch.
     std::vector<int> worker_fds_snapshot;
-    pthread_rwlock_rdlock(&_rw_lock);
+    pthread_rwlock_wrlock(&_rw_lock);
+    _stopping = true;
     worker_fds_snapshot = _worker_fds;
     pthread_rwlock_unlock(&_rw_lock);
+
+    // event_base_loopbreak() is not usable here: libevent resets it when a loop starts, and without
+    // libevent thread support it cannot wake a loop that is blocked in epoll_wait. A byte in the wake
+    // pipe does both and stays readable until the worker's loop consumes it. The pipes are created in
+    // start(), so every worker has one whatever stage of setup it has reached.
+    for (int fd : _wake_write_fds) {
+        const char byte = 1;
+        // EAGAIN means the pipe is full, i.e. already readable.
+        while (::write(fd, &byte, 1) < 0 && errno == EINTR) {
+        }
+    }
+
+    // stop accepting new connections
+    shutdown(_server_fd, SHUT_RDWR);
     for (int fd : worker_fds_snapshot) {
         ::shutdown(fd, SHUT_RDWR);
     }
@@ -334,6 +393,20 @@ void EvHttpServer::join() {
     for (auto http : _https) {
         evhttp_free(http);
     }
+
+    // the wake events go before their bases and before their pipes are closed
+    for (auto event : _wake_events) {
+        event_free(event);
+    }
+    _wake_events.clear();
+    for (int fd : _wake_read_fds) {
+        ::close(fd);
+    }
+    for (int fd : _wake_write_fds) {
+        ::close(fd);
+    }
+    _wake_read_fds.clear();
+    _wake_write_fds.clear();
 
     for (auto base : _event_bases) {
         event_base_free(base);

@@ -21,6 +21,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <future>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <thread>
 #include <vector>
@@ -250,6 +254,131 @@ TEST_F(EvHttpServerTest, join_does_not_close_foreign_fds_single_worker) {
 
 TEST_F(EvHttpServerTest, join_does_not_close_foreign_fds_multi_worker) {
     verify_join_does_not_close_foreign_fds(4);
+}
+
+// stop() right after start() must not leave any worker running, whatever stage of setup it had
+// reached. The workers are not synchronised with stop() here, so this relies on timing.
+static void verify_stop_right_after_start(int num_workers) {
+    // not deleted if join() hangs, the detached thread still uses it
+    auto* server = new EvHttpServer(0, num_workers);
+    ASSERT_OK(server->start());
+    server->stop();
+    auto joined = std::make_shared<std::promise<void>>();
+    auto fut = joined->get_future();
+    std::thread([server, joined] {
+        server->join();
+        joined->set_value();
+    }).detach();
+    ASSERT_EQ(std::future_status::ready, fut.wait_for(std::chrono::seconds(5)));
+    delete server;
+}
+
+TEST_F(EvHttpServerTest, stop_right_after_start) {
+    verify_stop_right_after_start(8);
+}
+
+TEST_F(EvHttpServerTest, stop_right_after_start_repeated) {
+    for (int i = 0; i < 50; ++i) {
+        verify_stop_right_after_start(4);
+        if (::testing::Test::HasFatalFailure()) return;
+    }
+}
+
+// Holds worker `held_worker` at the sync point `held_point` while stop() runs, then releases it and
+// requires join() to return. The held worker is either before publishing its listener
+// ("EvHttpServer::worker:before_publish") or published but not yet in the event loop
+// ("EvHttpServer::worker:before_dispatch"). Worker 0 listens on a dup of _server_fd, workers
+// 1..N-1 on their own SO_REUSEPORT fd. Also checks that no fd handed to libevent is closed twice,
+// see verify_join_does_not_close_foreign_fds.
+static void verify_stop_with_held_worker(const char* held_point, int num_workers, int held_worker) {
+    // Shared with the sync point callbacks, which can outlive the test if join() hangs.
+    struct State {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool reached = false;
+        bool released = false;
+        std::vector<int> foreign_fds;
+
+        void release() {
+            std::lock_guard<std::mutex> l(mutex);
+            released = true;
+            cv.notify_all();
+        }
+    };
+    auto state = std::make_shared<State>();
+
+    SyncPoint::GetInstance()->SetCallBack(held_point, [state, held_worker](void* arg) {
+        if (*static_cast<int*>(arg) != held_worker) return;
+        std::unique_lock<std::mutex> l(state->mutex);
+        state->reached = true;
+        state->cv.notify_all();
+        state->cv.wait(l, [&] { return state->released; });
+    });
+    SyncPoint::GetInstance()->SetCallBack("EvHttpServer::join:before_evhttp_free", [state, num_workers](void*) {
+        std::lock_guard<std::mutex> l(state->mutex);
+        for (int i = 0; i < num_workers + 1; ++i) {
+            int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+            if (fd >= 0) state->foreign_fds.push_back(fd);
+        }
+    });
+    SyncPoint::GetInstance()->EnableProcessing();
+    DeferOp defer([&]() {
+        state->release();
+        SyncPoint::GetInstance()->DisableProcessing();
+        SyncPoint::GetInstance()->ClearCallBack(held_point);
+        SyncPoint::GetInstance()->ClearCallBack("EvHttpServer::join:before_evhttp_free");
+    });
+
+    // not deleted if join() hangs, the detached thread still uses it
+    auto* server = new EvHttpServer(0, num_workers);
+    ASSERT_OK(server->start());
+    {
+        std::unique_lock<std::mutex> l(state->mutex);
+        ASSERT_TRUE(state->cv.wait_for(l, std::chrono::seconds(5), [&] { return state->reached; }));
+    }
+
+    server->stop();
+    state->release();
+
+    auto joined = std::make_shared<std::promise<void>>();
+    auto fut = joined->get_future();
+    std::thread([server, joined] {
+        server->join();
+        joined->set_value();
+    }).detach();
+    ASSERT_EQ(std::future_status::ready, fut.wait_for(std::chrono::seconds(5)));
+    delete server;
+
+    std::lock_guard<std::mutex> l(state->mutex);
+    ASSERT_EQ(num_workers + 1, state->foreign_fds.size());
+    for (int fd : state->foreign_fds) {
+        EXPECT_NE(-1, ::fcntl(fd, F_GETFD)) << "fd " << fd << " was closed by EvHttpServer::join()";
+        ::close(fd);
+    }
+}
+
+TEST_F(EvHttpServerTest, stop_before_publish_dup_fd_worker) {
+    verify_stop_with_held_worker("EvHttpServer::worker:before_publish", 4, 0);
+}
+
+TEST_F(EvHttpServerTest, stop_before_publish_reuseport_worker) {
+    verify_stop_with_held_worker("EvHttpServer::worker:before_publish", 4, 3);
+}
+
+TEST_F(EvHttpServerTest, stop_before_publish_single_worker) {
+    verify_stop_with_held_worker("EvHttpServer::worker:before_publish", 1, 0);
+}
+
+TEST_F(EvHttpServerTest, stop_before_dispatch_dup_fd_worker) {
+    verify_stop_with_held_worker("EvHttpServer::worker:before_dispatch", 4, 0);
+}
+
+TEST_F(EvHttpServerTest, stop_before_dispatch_reuseport_worker) {
+    verify_stop_with_held_worker("EvHttpServer::worker:before_dispatch", 4, 3);
+}
+
+TEST_F(EvHttpServerTest, stop_before_dispatch_single_worker) {
+    verify_stop_with_held_worker("EvHttpServer::worker:before_dispatch", 1, 0);
 }
 
 // --------- AuthVerifier wiring (added with the HTTP-auth framework) ---------

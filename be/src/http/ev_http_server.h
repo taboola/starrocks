@@ -106,6 +106,12 @@ private:
     // mode is disabled — in that case all workers share `_server_fd`.
     std::vector<int> _worker_fds;
     std::vector<std::thread> _workers;
+    // One non-blocking pipe per worker, created in start() before any worker runs. The worker
+    // watches the read end with a persistent event whose callback breaks its loop from the loop
+    // thread; stop() writes to the write end. The readability stays pending until the loop
+    // consumes it, so a stop request is not lost if it arrives before the loop has started.
+    std::vector<int> _wake_read_fds;
+    std::vector<int> _wake_write_fds;
 
     pthread_rwlock_t _rw_lock;
 
@@ -117,7 +123,11 @@ private:
     PathTrie<HttpHandler*> _head_handlers;
     PathTrie<HttpHandler*> _options_handlers;
     std::vector<struct event_base*> _event_bases;
+    std::vector<struct event*> _wake_events;
     std::vector<struct evhttp*> _https;
+    // Guarded by _rw_lock. Once set, workers that have not published their listener yet exit
+    // without dispatching.
+    bool _stopping = false;
     AuthVerifier _auth_verifier;
     // Set true once `start()` begins; gates `set_auth_verifier` so the verifier
     // can't be swapped after worker threads start reading it.
