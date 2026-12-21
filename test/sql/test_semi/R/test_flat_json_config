@@ -32,7 +32,7 @@ ALTER TABLE test_json_config SET ("flat_json.null.factor" = "0.2");
 -- !result
 function: wait_alter_table_finish()
 -- result:
-[UC]
+None
 -- !result
 INSERT INTO test_json_config VALUES
 (4, parse_json('{"key1": "value4", "key2": 400, "key5": "new"}')),
@@ -60,7 +60,7 @@ ALTER TABLE test_json_config SET ("flat_json.sparsity.factor" = "0.9");
 -- !result
 function: wait_alter_table_finish()
 -- result:
-[UC]
+None
 -- !result
 INSERT INTO test_json_config VALUES
 (6, parse_json('{"key1": "value6", "key2": 600, "key6": "sparsity"}')),
@@ -92,7 +92,7 @@ ALTER TABLE test_json_config SET ("flat_json.column.max" = "100");
 -- !result
 function: wait_alter_table_finish()
 -- result:
-[UC]
+None
 -- !result
 INSERT INTO test_json_config VALUES
 (8, parse_json('{"key1": "value8", "key2": 800, "key3": false, "key7": "max"}')),
@@ -128,7 +128,7 @@ ALTER TABLE test_json_config SET ("flat_json.enable" = "false");
 -- !result
 function: wait_alter_table_finish()
 -- result:
-[UC]
+None
 -- !result
 INSERT INTO test_json_config VALUES
 (10, parse_json('{"key1": "value10", "key2": 1000, "key8": "disabled"}')),
@@ -172,7 +172,7 @@ ALTER TABLE test_json_config SET ("flat_json.enable" = "true");
 -- !result
 function: wait_alter_table_finish()
 -- result:
-[UC]
+None
 -- !result
 INSERT INTO test_json_config VALUES
 (12, parse_json('{"key1": "value12", "key2": 1200, "key9": "reenabled"}')),
@@ -216,7 +216,7 @@ ALTER TABLE test_json_config SET ("flat_json.enable" = "false");
 -- !result
 function: wait_alter_table_finish()
 -- result:
-[UC]
+None
 -- !result
 INSERT INTO test_json_config VALUES
 (14, parse_json('{"key1": "value14", "key2": 1400, "key10": "disabled2"}')),
@@ -286,7 +286,7 @@ ALTER TABLE test_json_config SET ("flat_json.enable" = "true");
 -- !result
 function: wait_alter_table_finish()
 -- result:
-[UC]
+None
 -- !result
 INSERT INTO test_json_config VALUES
 (16, parse_json('{"key1": "value16", "key2": 1600, "key11": "final"}')),
