@@ -750,9 +750,6 @@ class StarrocksSQLApiLib(object):
         Hive-metastore-backed iceberg catalog over OSS S3. Consumes:
           ${iceberg_catalog_hive_metastore_uris}, ${oss_ak}, ${oss_sk},
           ${oss_endpoint} — all shipped in [env] of the stock sr.conf.
-        An optional [replace] iceberg_catalog_hive_warehouse selects the
-        client-side warehouse for isolated HMS fixtures. Omit it to retain
-        the cluster's existing warehouse configuration.
         """
         sql = (
             'create external catalog %s properties ('
@@ -761,13 +758,9 @@ class StarrocksSQLApiLib(object):
             '"iceberg.catalog.hive.metastore.uris" = "%s", '
             '"aws.s3.access_key" = "%s", '
             '"aws.s3.secret_key" = "%s", '
-            '"aws.s3.endpoint" = "%s"'
+            '"aws.s3.endpoint" = "%s")'
         ) % (catalog_name, self.iceberg_catalog_hive_metastore_uris,
              self.oss_ak, self.oss_sk, self.oss_endpoint)
-        warehouse = getattr(self, "iceberg_catalog_hive_warehouse", "")
-        if warehouse:
-            sql += ', "warehouse" = %s' % json.dumps(warehouse)
-        sql += ')'
         res = self.execute_sql(sql)
         tools.assert_true(res["status"], "create hive iceberg catalog failed: %s" % res.get("msg"))
 
