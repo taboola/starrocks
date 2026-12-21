@@ -145,7 +145,7 @@ function: print_hit_materialized_view("select dt, province, sum(age) from t1 gro
 -- result:
 True
 -- !result
-function: print_hit_materialized_view("select dt, province, sum(age) from t1 where province = 'beijing' group by dt, province order by 1, 2;", "test_mv1")
+function: print_hit_materialized_view("select dt, province, sum(age) from t1 where province = 'beijing' group by dt, province order by 1, 2;", "test_mv1", expect_hit=False)
 -- result:
 False
 -- !result
@@ -286,7 +286,7 @@ function: print_hit_materialized_view("select dt, province, sum(age) from t2 gro
 -- result:
 True
 -- !result
-function: print_hit_materialized_view("select dt, province, sum(age) from t2 where province = 'beijing' group by dt, province order by 1, 2;", "test_mv1")
+function: print_hit_materialized_view("select dt, province, sum(age) from t2 where province = 'beijing' group by dt, province order by 1, 2;", "test_mv1", expect_hit=False)
 -- result:
 False
 -- !result
@@ -433,7 +433,7 @@ function: print_hit_materialized_view("select dt, province, sum(age) from t3 gro
 -- result:
 True
 -- !result
-function: print_hit_materialized_view("select dt, province, sum(age) from t3 where province = 'beijing' group by dt, province order by 1, 2;", "test_mv1")
+function: print_hit_materialized_view("select dt, province, sum(age) from t3 where province = 'beijing' group by dt, province order by 1, 2;", "test_mv1", expect_hit=False)
 -- result:
 False
 -- !result
@@ -445,7 +445,7 @@ function: print_hit_materialized_view("select dt, province, sum(age) from t3 whe
 -- result:
 True
 -- !result
-function: print_hit_materialized_view("select dt, province, sum(age) from t3 where dt = '2024-01-01' group by dt, province order by 1, 2;", "test_mv1")
+function: print_hit_materialized_view("select dt, province, sum(age) from t3 where dt = '2024-01-01' group by dt, province order by 1, 2;", "test_mv1", expect_hit=False)
 -- result:
 False
 -- !result
