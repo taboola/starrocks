@@ -64,4 +64,6 @@ SELECT count(1) FROM test_mv1 where c1 = '1' or c2 = '10';
 SELECT count(1) FROM test_mv1 where c0 = 10;
 SELECT count(1) FROM test_mv1 where c0 = 10 or c1 = 10;
 
+function: wait_db_transaction_finish("test_mv_with_index", 60)
+
 DROP database test_mv_with_index;

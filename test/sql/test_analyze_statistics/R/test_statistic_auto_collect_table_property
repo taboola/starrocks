@@ -1,4 +1,4 @@
--- name: test_statistic_auto_collect_table_property
+-- name: test_statistic_auto_collect_table_property @sequential
 create database analyze_auto_collect_${uuid0};
 -- result:
 -- !result
