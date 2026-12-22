@@ -85,7 +85,7 @@ function: execute_prepared_sql("SELECT k1, c_1, c_2, c_3, c_4 FROM t1 WHERE (c_1
 [UC]function: query_id=execute_with_prepared_connection("SELECT last_query_id()")
 -- result:
 -- !result
-[UC]function: execute_detail=wait_for_query_detail("${query_id}")
+[UC]function: execute_detail=wait_for_query_detail("${query_id}", require_profile=True)
 -- result:
 -- !result
 WITH w1 as (SELECT parse_json('${execute_detail}') detail)
