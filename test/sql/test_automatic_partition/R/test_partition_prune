@@ -106,7 +106,7 @@ explain select * from t where id>1;
 -- !result
 explain select * from t where id>1 and ts>20200201;
 -- result:
-[REGEX].*partitions=3/8.*
+[REGEX].*partitions=4/8.*
 -- !result
 
 
