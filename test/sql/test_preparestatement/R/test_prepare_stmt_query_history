@@ -70,7 +70,7 @@ function: execute_with_prepared_connection("use db_${uuid0}")
 -- result:
 
 -- !result
-function: execute_with_prepared_connection("set audit_execute_stmt = true")
+function: execute_with_prepared_connection("set enable_profile = true")
 -- result:
 
 -- !result
