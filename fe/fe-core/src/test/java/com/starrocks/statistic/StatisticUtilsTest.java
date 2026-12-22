@@ -22,6 +22,7 @@ import com.starrocks.qe.SessionVariable;
 import com.starrocks.sql.analyzer.SemanticException;
 import com.starrocks.sql.plan.PlanTestBase;
 import com.starrocks.system.SystemInfoService;
+import com.starrocks.thrift.TResultSinkType;
 import com.starrocks.type.BooleanType;
 import com.starrocks.type.IntegerType;
 import com.starrocks.type.StructField;
@@ -127,6 +128,24 @@ class StatisticUtilsTest extends PlanTestBase {
         } finally {
             globalDefault.setEnableProfile(savedEnableProfile);
             globalDefault.setBigQueryProfileThreshold(savedBigQueryThresholdMs + "ms");
+        }
+    }
+
+    @Test
+    void buildConnectContextDisablesShortCircuit() {
+        SessionVariable globalDefault = com.starrocks.server.GlobalStateMgr.getCurrentState()
+                .getVariableMgr().getDefaultSessionVariable();
+        boolean savedEnableShortCircuit = globalDefault.isEnableShortCircuit();
+        try {
+            globalDefault.setEnableShortCircuit(true);
+
+            Assertions.assertFalse(StatisticUtils.buildConnectContext().getSessionVariable().isEnableShortCircuit());
+            Assertions.assertFalse(StatisticUtils.buildConnectContext(TResultSinkType.HTTP_PROTOCAL)
+                    .getSessionVariable().isEnableShortCircuit());
+            // a regular session still follows the global value
+            Assertions.assertTrue(new ConnectContext().getSessionVariable().isEnableShortCircuit());
+        } finally {
+            globalDefault.setEnableShortCircuit(savedEnableShortCircuit);
         }
     }
 
