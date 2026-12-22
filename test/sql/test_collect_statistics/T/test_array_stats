@@ -3,6 +3,7 @@
 DROP DATABASE IF EXISTS test_array_stats;
 CREATE DATABASE test_array_stats;
 USE test_array_stats;
+ADMIN SET FRONTEND CONFIG ("enable_statistic_collect_on_first_load" = "true");
 
 create table test_array_ndv(
     k1 int,
