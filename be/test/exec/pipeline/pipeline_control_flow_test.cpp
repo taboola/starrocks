@@ -19,6 +19,7 @@
 #include "exec/pipeline/pipeline.h"
 #include "exec/pipeline/pipeline_builder.h"
 #include "pipeline_test_base.h"
+#include "testutil/assert.h"
 #include "util/defer_op.h"
 #include "util/thrift_util.h"
 
