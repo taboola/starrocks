@@ -3675,8 +3675,8 @@ out.append("${{dictMgr.NO_DICT_STRING_COLUMNS.contains(cid)}}")
             res = self.post_http_request(exec_url)
 
             res_json = json.loads(res)
-            tools.assert_dict_contains_subset(
-                {"status": "OK"}, res_json, f"failed to update be config [response={res}] [url={exec_url}]"
+            tools.assert_equal(
+                res_json.get("status"), "OK", f"failed to update be config [response={res}] [url={exec_url}]"
             )
 
     def get_resource_group_id(self, name):
