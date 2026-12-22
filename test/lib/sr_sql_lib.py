@@ -4435,8 +4435,16 @@ out.append("${{dictMgr.NO_DICT_STRING_COLUMNS.contains(cid)}}")
         else:
             return None
 
-    def _wait_for_query_detail(self, filter_func, raw_result=False):
-        timeout_sec = 5
+    def _wait_for_query_detail(self, filter_func, raw_result=False, require_profile=False):
+        if require_profile:
+            # The profile is attached to the query detail after the query has finished, so a detail can
+            # exist for a while without it. Wait until the finished detail carries one.
+            timeout_sec = 30
+            match_func = filter_func
+            filter_func = lambda detail: match_func(detail) \
+                and detail.get("state") == "FINISHED" and bool(detail.get("profile"))
+        else:
+            timeout_sec = 5
         for retry_count in range(timeout_sec):
             query_detail = self._find_query_detail(filter_func)
             if query_detail is None:
@@ -4463,10 +4471,13 @@ out.append("${{dictMgr.NO_DICT_STRING_COLUMNS.contains(cid)}}")
             escaped_detail_str = json.dumps(escaped_detail)
             return escaped_detail_str
 
+        if require_profile:
+            tools.assert_true(False, f"No finished query detail with a profile after {timeout_sec} seconds")
         tools.assert_true(False, "Failed to get query detail after 3 retries")
 
-    def wait_for_query_detail(self, query_id, raw_result=False):
-        return self._wait_for_query_detail(lambda detail: detail.get("queryId") == query_id, raw_result)
+    def wait_for_query_detail(self, query_id, raw_result=False, require_profile=False):
+        return self._wait_for_query_detail(
+            lambda detail: detail.get("queryId") == query_id, raw_result, require_profile)
 
     def wait_for_prepared_stmt_detail(self, prepared_stmt_id):
         def is_prepared_stmt_detail(detail):
