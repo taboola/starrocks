@@ -143,6 +143,8 @@ public class StatisticUtils {
         context.getSessionVariable().setEnableSPMRewrite(false);
         context.getSessionVariable().setSingleNodeExecPlan(false);
         context.getSessionVariable().setEnablePredicateColLateMaterialize(false);
+        // Internal queries may use non-MySQL result sinks, which the short circuit path does not support.
+        context.getSessionVariable().setEnableShortCircuit(false);
 
         context.setStatisticsContext(true);
         context.setOnlyReadIcebergCache(true);
