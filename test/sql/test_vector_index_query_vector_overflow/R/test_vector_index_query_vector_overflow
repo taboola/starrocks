@@ -1,4 +1,7 @@
 -- name: test_vector_index_query_vector_overflow @sequential @native
+ADMIN SET FRONTEND CONFIG("enable_experimental_vector" = "true");
+-- result:
+-- !result
 CREATE TABLE `t_ivfpq_overflow` (
   `id` bigint(20) NOT NULL COMMENT "",
   `v` ARRAY<FLOAT> NOT NULL COMMENT "",
@@ -28,4 +31,7 @@ select id from t_ivfpq_overflow order by approx_l2_distance(ARRAY<FLOAT>[1e308, 
 select id from t_ivfpq_overflow order by approx_l2_distance(ARRAY<TINYINT>[100, 100, 100, 100], v) limit 1;
 -- result:
 [REGEX]\d+
+-- !result
+ADMIN SET FRONTEND CONFIG("enable_experimental_vector" = "false");
+-- result:
 -- !result

@@ -3,6 +3,7 @@
 drop database if exists test_overwrite_statistics;
 create database test_overwrite_statistics;
 use test_overwrite_statistics;
+ADMIN SET FRONTEND CONFIG ("enable_statistic_collect_on_first_load" = "true");
 create table test_overwrite_stats_table (k1 int) properties("replication_num"="1");
 
 delete from _statistics_.column_statistics where table_name='test_overwrite_statistics.test_overwrite_stats_table';
