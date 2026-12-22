@@ -50,6 +50,9 @@ insert into t_test_vector_table values(1, [1,2,3,4,5]);
 insert into t_test_vector_table values(2, [4,5,6,7,8]);
 select id, approx_l2_distance([1,1,1,1,1], vector1) from t_test_vector_table order by approx_l2_distance([1,1,1,1,1], vector1) limit 1;
 select * from (select id, approx_l2_distance([1,1,1,1,1], vector1) score from t_test_vector_table) a where score < 40 order by score limit 1;
+select id from t_test_vector_table order by approx_l2_distance(ARRAY<FLOAT>[1e308, 1, 1, 1, 1], vector1) limit 1;
+select id from t_test_vector_table order by approx_l2_distance(ARRAY<FLOAT>[-1e308, 1, 1, 1, 1], vector1) limit 1;
+select id from t_test_vector_table order by approx_l2_distance(ARRAY<FLOAT>[1, 1, 1, 1, 1], vector1) limit 1;
 
 DROP TABLE t_test_vector_table;
 
