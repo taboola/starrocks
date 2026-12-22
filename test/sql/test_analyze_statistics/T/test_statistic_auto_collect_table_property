@@ -15,6 +15,7 @@ function: assert_query_contains("show create table t_skip", '"enable_statistic_a
 drop stats t_collect;
 drop stats t_skip;
 
+ADMIN SET FRONTEND CONFIG ("enable_trigger_analyze_job_immediate" = "true");
 create analyze full database analyze_auto_collect_${uuid0};
 LOOP {
   PROPERTY: {"timeout": 120, "interval": 2, "desc": "wait for the database analyze job to finish"}
