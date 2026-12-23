@@ -336,6 +336,8 @@ select lower(MAX(upper(a1[1]))) from s1 group by a2[1] order by a2[1] limit 2;
 
 select lower(x1), upper(MIN(HEX(x2))) from (select a1[1] x1, array_max(a2) x2 from s1) y group by x1 order by x1 limit 2;
 
+with cte as (select a1, a2 from s1) select a1 from cte where a2[1] = 'JX' order by a1 limit 2;
+
 -- name: test_low_array_with_dict_predicate
 
 CREATE TABLE `s3` (
@@ -484,5 +486,3 @@ select /*+SET_VAR(cbo_enable_low_cardinality_optimize=true, low_cardinality_opti
 select /*+SET_VAR(cbo_enable_low_cardinality_optimize=true, low_cardinality_optimize_v2=true)*/ cast(v3 as array<string>) from s4 limit 1;
 
 with cte as (select st, IF(st = 'GS', null, lower(st)) r FROM s3, unnest(s3.a2) as T(st) order by a1) select * from cte order by st limit 1;
-
-with cte as (select a1, a2 from s1) select a1 from cte where a2[1] = 'JX' order by a1 limit 2;
