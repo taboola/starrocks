@@ -8,6 +8,10 @@ CREATE DATABASE test_analyze_column;
 USE test_analyze_column;
 -- result:
 -- !result
+-- 'analyze sample' skips tablets whose row count the FE has not synced yet; the checks below expect that.
+admin set frontend config('enable_sync_tablet_stats'='false');
+-- result:
+-- !result
 CREATE TABLE `t1` (
    `k1`  date,
    `k2`  datetime,
@@ -134,6 +138,7 @@ select column_name, row_count from _statistics_.column_statistics where table_na
 drop stats t1;
 -- result:
 -- !result
-admin set frontend config('enable_statistic_collect_on_first_load'='true');
--- result:
--- !result
+CLEANUP {
+    admin set frontend config('enable_sync_tablet_stats'='true');
+    admin set frontend config('enable_statistic_collect_on_first_load'='true');
+} END CLEANUP
