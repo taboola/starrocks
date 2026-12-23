@@ -2584,7 +2584,7 @@ class StarrocksSQLApiLib(object):
         if res["status"]:
             lines = "\n".join("\t".join(str(col) for col in row) for row in res["result"]).split("\n")
         else:
-            lines = ["EXPLAIN failed: %s" % res.get("msg")]
+            lines = ["EXPLAIN failed: %s" % (res.get("msg"),)]
         if len(lines) > 200:
             lines = lines[:50] + ["... %d lines omitted ..." % (len(lines) - 200)] + lines[-150:]
         self_print("%s\nquery: %s\nlast plan:\n%s" % (reason, query, "\n".join(lines)), logout=True)
