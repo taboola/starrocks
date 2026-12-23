@@ -67,7 +67,48 @@
 
 namespace starrocks {
 
+namespace {
+
+struct WorkerLoop {
+    struct event_base* base = nullptr;
+    const std::atomic<bool>* stopping = nullptr;
+    // Finish this event if stop() arrived inside a callback.
+    bool finishing_event = false;
+};
+thread_local WorkerLoop tls_worker_loop;
+
+// Breaks the loop before the next queued event, even if the wake pipe has not fired yet.
+class HttpCallbackScope {
+public:
+    explicit HttpCallbackScope(const char* name) {
+        TEST_SYNC_POINT_CALLBACK("EvHttpServer::callback:before_stop_check", const_cast<char*>(name));
+        _skip = *tls_worker_loop.stopping && !tls_worker_loop.finishing_event;
+        if (_skip) {
+            event_base_loopbreak(tls_worker_loop.base);
+        }
+    }
+
+    ~HttpCallbackScope() {
+        if (!_skip && *tls_worker_loop.stopping) {
+            // Dispatch returns after this event.
+            tls_worker_loop.finishing_event = true;
+            event_base_loopbreak(tls_worker_loop.base);
+        }
+    }
+
+    bool skip() const { return _skip; }
+
+private:
+    bool _skip = false;
+};
+
+} // namespace
+
 static void on_chunked(struct evhttp_request* ev_req, void* param) {
+    const HttpCallbackScope scope("on_chunked");
+    if (scope.skip()) {
+        return;
+    }
 #ifdef __APPLE__
     // macOS: use evhttp_request_get_user_data API
     auto* request = (HttpRequest*)evhttp_request_get_user_data(ev_req);
@@ -84,6 +125,12 @@ static void on_free(struct evhttp_request* ev_req, void* arg) {
 }
 
 static void on_request(struct evhttp_request* ev_req, void* arg) {
+    const HttpCallbackScope scope("on_request");
+    if (scope.skip()) {
+        // Releases the request on this worker instead of in join().
+        evhttp_connection_free(evhttp_request_get_connection(ev_req));
+        return;
+    }
 #ifdef __APPLE__
     // macOS: use evhttp_request_get_user_data API
     auto request = (HttpRequest*)evhttp_request_get_user_data(ev_req);
@@ -103,6 +150,11 @@ static void on_wake(evutil_socket_t, short, void* arg) {
 }
 
 static int on_header(struct evhttp_request* ev_req, void* param) {
+    const HttpCallbackScope scope("on_header");
+    if (scope.skip()) {
+        // libevent closes the connection.
+        return -1;
+    }
     auto* server = (EvHttpServer*)ev_req->on_complete_cb_arg;
     return server->on_header(ev_req);
 }
@@ -162,22 +214,21 @@ static int open_listen_socket(const butil::EndPoint& point, bool reuse_port) {
 }
 
 // Creates a non-blocking, close-on-exec pipe. Returns false with errno set on failure.
-static bool open_wake_pipe(int fds[2]) {
+static bool open_wake_pipe(butil::fd_guard* read_end, butil::fd_guard* write_end) {
     bool inject_failure = false;
     TEST_SYNC_POINT_CALLBACK("EvHttpServer::start:inject_wake_pipe_failure", &inject_failure);
     if (inject_failure) {
         errno = EMFILE;
         return false;
     }
+    int fds[2];
     if (::pipe(fds) != 0) {
         return false;
     }
-    for (int i = 0; i < 2; ++i) {
-        if (::fcntl(fds[i], F_SETFD, FD_CLOEXEC) != 0 || butil::make_non_blocking(fds[i]) != 0) {
-            int saved = errno;
-            ::close(fds[0]);
-            ::close(fds[1]);
-            errno = saved;
+    read_end->reset(fds[0]);
+    write_end->reset(fds[1]);
+    for (int fd : fds) {
+        if (::fcntl(fd, F_SETFD, FD_CLOEXEC) != 0 || butil::make_non_blocking(fd) != 0) {
             return false;
         }
     }
@@ -226,26 +277,18 @@ Status EvHttpServer::start() {
         reuseport_enabled = false;
     }
 
+    _wake_pipes = std::vector<WakePipe>(_num_workers);
     for (int i = 0; i < _num_workers; ++i) {
-        int fds[2];
-        if (!open_wake_pipe(fds)) {
+        if (!open_wake_pipe(&_wake_pipes[i].read_end, &_wake_pipes[i].write_end)) {
+            const int saved_errno = errno;
             std::stringstream ss;
-            ss << "Failed to create a wake pipe for http worker " << i << ", error: " << errno_to_string(errno);
-            for (int fd : _wake_read_fds) {
-                ::close(fd);
-            }
-            for (int fd : _wake_write_fds) {
-                ::close(fd);
-            }
-            _wake_read_fds.clear();
-            _wake_write_fds.clear();
+            ss << "Failed to create a wake pipe for http worker " << i << ", error: " << errno_to_string(saved_errno);
+            _wake_pipes.clear();
             // join() is not called after a failed start(), so release the listener _bind() opened.
             ::close(_server_fd);
             _server_fd = -1;
             return Status::InternalError(ss.str());
         }
-        _wake_read_fds.push_back(fds[0]);
-        _wake_write_fds.push_back(fds[1]);
     }
 
     for (int i = 0; i < _num_workers; ++i) {
@@ -255,8 +298,7 @@ Status EvHttpServer::start() {
                 LOG(WARNING) << "Couldn't create an event_base.";
                 return;
             }
-            // Breaks the loop from its own thread when stop() writes to the wake pipe. Freed by join().
-            struct event* wake_event = event_new(base, _wake_read_fds[i], EV_READ | EV_PERSIST, on_wake, base);
+            struct event* wake_event = event_new(base, _wake_pipes[i].read_end, EV_READ | EV_PERSIST, on_wake, base);
             pthread_rwlock_wrlock(&_rw_lock);
             _event_bases.push_back(base);
             if (wake_event != nullptr) {
@@ -332,9 +374,8 @@ Status EvHttpServer::start() {
                 ::close(worker_fd);
                 return;
             }
-            // Publish the listener and check _stopping under one lock, so that either stop() sees the fd
-            // or this worker sees _stopping. The evhttp already owns the listener and join() frees it,
-            // so a worker that was stopped before dispatching just returns.
+            // Under one lock, so either stop() sees the fd or this worker sees _stopping.
+            // join() frees the evhttp, which owns the listener.
             TEST_SYNC_POINT_CALLBACK("EvHttpServer::worker:before_publish", const_cast<int*>(&i));
             pthread_rwlock_wrlock(&_rw_lock);
             const bool stopping = _stopping;
@@ -350,8 +391,8 @@ Status EvHttpServer::start() {
             evhttp_set_newreqcb(http, on_connection, this);
             evhttp_set_gencb(http, on_request, this);
 
-            // A stop() after the check above is not lost: it leaves a byte in the wake pipe.
             TEST_SYNC_POINT_CALLBACK("EvHttpServer::worker:before_dispatch", const_cast<int*>(&i));
+            tls_worker_loop = {base, &_stopping};
             event_base_dispatch(base);
         };
         _workers.emplace_back(worker);
@@ -361,21 +402,17 @@ Status EvHttpServer::start() {
 }
 
 void EvHttpServer::stop() {
-    // Snapshot under the lock; workers publishing their listener after this see _stopping and do not dispatch.
     std::vector<int> worker_fds_snapshot;
     pthread_rwlock_wrlock(&_rw_lock);
     _stopping = true;
     worker_fds_snapshot = _worker_fds;
     pthread_rwlock_unlock(&_rw_lock);
 
-    // event_base_loopbreak() is not usable here: libevent resets it when a loop starts, and without
-    // libevent thread support it cannot wake a loop that is blocked in epoll_wait. A byte in the wake
-    // pipe does both and stays readable until the worker's loop consumes it. The pipes are created in
-    // start(), so every worker has one whatever stage of setup it has reached.
-    for (int fd : _wake_write_fds) {
+    // A pending wake byte survives dispatch startup and wakes a blocked worker.
+    for (const auto& wake_pipe : _wake_pipes) {
         const char byte = 1;
         // EAGAIN means the pipe is full, i.e. already readable.
-        while (::write(fd, &byte, 1) < 0 && errno == EINTR) {
+        while (::write(wake_pipe.write_end, &byte, 1) < 0 && errno == EINTR) {
         }
     }
 
@@ -406,19 +443,12 @@ void EvHttpServer::join() {
         evhttp_free(http);
     }
 
-    // the wake events go before their bases and before their pipes are closed
+    // Free the wake events before closing their pipes or freeing their bases.
     for (auto event : _wake_events) {
         event_free(event);
     }
     _wake_events.clear();
-    for (int fd : _wake_read_fds) {
-        ::close(fd);
-    }
-    for (int fd : _wake_write_fds) {
-        ::close(fd);
-    }
-    _wake_read_fds.clear();
-    _wake_write_fds.clear();
+    _wake_pipes.clear();
 
     for (auto base : _event_bases) {
         event_base_free(base);

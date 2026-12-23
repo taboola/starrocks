@@ -19,12 +19,14 @@
 
 #include <event2/event.h>
 
+#include <atomic>
 #include <functional>
 #include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "butil/fd_guard.h"
 #include "common/status.h"
 #include "http/http_handler.h"
 #include "http/http_method.h"
@@ -75,6 +77,8 @@ public:
     }
 
     Status start();
+    // If stopped inside an HTTP callback, workers finish the current event.
+    // Otherwise they skip subsequent HTTP callbacks. Pending replies may be lost.
     void stop();
     void join();
 
@@ -85,6 +89,11 @@ public:
     int get_real_port() { return _real_port; }
 
 private:
+    struct WakePipe {
+        butil::fd_guard read_end;
+        butil::fd_guard write_end;
+    };
+
     Status _bind();
     HttpHandler* _find_handler(HttpRequest* req);
 
@@ -106,12 +115,8 @@ private:
     // mode is disabled — in that case all workers share `_server_fd`.
     std::vector<int> _worker_fds;
     std::vector<std::thread> _workers;
-    // One non-blocking pipe per worker, created in start() before any worker runs. The worker
-    // watches the read end with a persistent event whose callback breaks its loop from the loop
-    // thread; stop() writes to the write end. The readability stays pending until the loop
-    // consumes it, so a stop request is not lost if it arrives before the loop has started.
-    std::vector<int> _wake_read_fds;
-    std::vector<int> _wake_write_fds;
+    // One per worker: stop() writes to it, and an event on the worker's loop breaks that loop.
+    std::vector<WakePipe> _wake_pipes;
 
     pthread_rwlock_t _rw_lock;
 
@@ -125,9 +130,8 @@ private:
     std::vector<struct event_base*> _event_bases;
     std::vector<struct event*> _wake_events;
     std::vector<struct evhttp*> _https;
-    // Guarded by _rw_lock. Once set, workers that have not published their listener yet exit
-    // without dispatching.
-    bool _stopping = false;
+    // Set under _rw_lock; the HTTP callbacks read it without the lock.
+    std::atomic<bool> _stopping{false};
     AuthVerifier _auth_verifier;
     // Set true once `start()` begins; gates `set_auth_verifier` so the verifier
     // can't be swapped after worker threads start reading it.
