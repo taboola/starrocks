@@ -2574,6 +2574,21 @@ class StarrocksSQLApiLib(object):
             if orig_value is not None:
                 self.execute_sql(f"set enable_materialized_view_rewrite = {orig_value};", True)
 
+    @staticmethod
+    def _log_last_explain(query, res, reason):
+        """
+        log the last EXPLAIN of a plan check that gave up, so the case log shows why.
+
+        A long plan keeps its first 50 and last 150 lines: the scan nodes, which name the MVs, come last.
+        """
+        if res["status"]:
+            lines = "\n".join("\t".join(str(col) for col in row) for row in res["result"]).split("\n")
+        else:
+            lines = ["EXPLAIN failed: %s" % res.get("msg")]
+        if len(lines) > 200:
+            lines = lines[:50] + ["... %d lines omitted ..." % (len(lines) - 200)] + lines[-150:]
+        self_print("%s\nquery: %s\nlast plan:\n%s" % (reason, query, "\n".join(lines)), logout=True)
+
     def print_hit_materialized_view(self, query, *expects, timeout=10, interval=0.2, expect_hit=True) -> str:
         """
         assert every name in ``expects`` appears in the plan for query
@@ -2595,9 +2610,13 @@ class StarrocksSQLApiLib(object):
         tools.assert_true(isinstance(expect_hit, bool), "expect_hit must be a boolean")
         tools.assert_true(expects or expect_hit, "expect_hit=False requires plan markers")
 
+        last_explain = None
+
         def check_mv():
+            nonlocal last_explain
             sql = "explain %s" % (query)
             res = self.retry_execute_sql(sql, True)
+            last_explain = res
             if not res["status"]:
                 # A failed EXPLAIN does not prove that an MV is absent.
                 if not expect_hit:
@@ -2632,6 +2651,7 @@ class StarrocksSQLApiLib(object):
             if hit == expect_hit:
                 return hit
             if time.monotonic() >= deadline:
+                self._log_last_explain(query, last_explain, "expected MV hit=%s for %s, got %s" % (expect_hit, expects, hit))
                 return hit
             time.sleep(interval)
 
@@ -2648,9 +2668,13 @@ class StarrocksSQLApiLib(object):
         tools.assert_true(timeout > 0, "print_hit_materialized_views: timeout must be positive, got %s" % timeout)
         tools.assert_true(interval > 0, "print_hit_materialized_views: interval must be positive, got %s" % interval)
 
+        last_explain = None
+
         def extract_mvs():
+            nonlocal last_explain
             sql = "explain %s" % (query)
             res = self.retry_execute_sql(sql, True)
+            last_explain = res
             if not res["status"]:
                 print(res)
                 return ""
@@ -2684,6 +2708,7 @@ class StarrocksSQLApiLib(object):
             if all(e in hit_set for e in expects):
                 return last_result
             if time.monotonic() >= deadline:
+                self._log_last_explain(query, last_explain, "expected MVs %s, got '%s'" % (expects, last_result))
                 return last_result
             time.sleep(interval)
 
