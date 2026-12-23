@@ -544,6 +544,30 @@ AWS S3 用の `StorageCredentialParams`:
 - 必須: いいえ
 - 説明: IAM ユーザーのシークレットキーです。IAM ユーザーベースの認証方法を使用して AWS S3 にアクセスする場合、このパラメーターを指定する必要があります。
 
+###### aws.s3.sse.type
+
+- 必須: いいえ
+- 説明: Iceberg テーブルのオブジェクトに使用される S3 サーバーサイド暗号化 (Server-Side Encryption) のタイプです。有効な値: `none` (デフォルト) および `sse-c` (顧客提供キーによるサーバーサイド暗号化、SSE-C)。テーブルのデータファイルおよびメタデータファイルが SSE-C で暗号化されている場合は、`sse-c` に設定してください。SSE-C は読み取り操作にのみ適用されます。SSE-C カタログは読み取り専用であり、すべてのデータ書き込みおよび DDL 変更 — INSERT、DELETE、TRUNCATE、CREATE/DROP TABLE、ALTER TABLE (`ALTER TABLE ... EXECUTE` プロシージャを含む)、CREATE/ALTER VIEW、CREATE/DROP DATABASE — は拒否されます。SSE-C には TLS 接続が必要なため、`aws.s3.enable_ssl` を `true` (デフォルト) にする必要があり、`aws.s3.endpoint` に平文の `http://` スキームを使用することはできません。SSE-C は外部カタログごとに設定するもので、ストレージボリュームではサポートされません。本ディストリビューションの v4.1.7 ビルドで利用可能であり、アップストリームの StarRocks には含まれていません。
+
+###### aws.s3.sse.customer_key
+
+- 必須: いいえ
+- 説明: オブジェクトの暗号化に使用される base64 エンコードされた 256 ビットの AES キーです。`aws.s3.sse.type` が `sse-c` の場合に必須です。オブジェクトの書き込み時に使用されたものと同じキーである必要があります。そうでない場合、読み取りは失敗します。この値は `SHOW CREATE CATALOG` ではマスクされます。
+
+###### aws.s3.sse.customer_key_md5
+
+- 必須: いいえ
+- 説明: 顧客キーの生 (base64 デコード後) のバイト列に対する base64 エンコードされた MD5 ダイジェストです (S3 の要件)。任意。省略した場合、StarRocks は `aws.s3.sse.customer_key` から計算します。指定した値がキーと一致しない場合、カタログの作成は失敗します。
+
+:::note
+
+- `aws.s3.sse.*` は汎用の AWS 認証情報ローダーで解析されるため、SSE-C は他の S3 ベースのカタログ (Hive、Hudi、Delta Lake) や、同じオブジェクトを読み取る `FILES()`・broker load にも適用されます。これらでは読み取りは成功しますが、書き込みは FE の事前チェックなしに BE で失敗します。
+- SSE-C はネイティブ S3 リーダーによって適用されます。`libhdfs` フォールバック (`fallback_to_hadoop_fs_list` に `s3://` または `s3a://` を含む場合) は SSE-C ヘッダーを送信しないため、そこを経由した読み取りは失敗します。
+- 復号されたコンテンツがローカルノードにキャッシュされることがあります。BE のローカル DataCache は復号されたデータファイルブロックを保持し、FE の `IcebergCachingFileIO` は復号された Iceberg メタデータファイルを保持します (JVM 全体のメモリキャッシュおよび任意のディスクキャッシュ)。これらのキャッシュはファイルパスをキーとするため、キャッシュヒット時には S3 のリクエストごとの顧客キー検証がスキップされます。別のカタログや、`ALTER CATALOG` で別のキーに変更した同じカタログが、キャッシュされた復号済みコンテンツを読み取る可能性があります。これらのキャッシュはカタログ単位ではなくグローバルです。利用可能なスイッチは、BE `datacache_enable` / セッション `enable_scan_datacache` (データ) および FE `enable_iceberg_metadata_disk_cache` (メタデータのディスクキャッシュ) です。
+- SSE-C カタログを読み取る BE/CN ノードで AWS SDK のトレース/デバッグログ (`aws_sdk_logging_trace_enabled`) を有効にしないでください。SDK はリクエストヘッダー (顧客キーを含む) をログに記録します。
+
+:::
+
 AWS S3 へのアクセス認証方法の選択方法および AWS IAM コンソールでのアクセス制御ポリシーの構成方法については、 [AWS S3 へのアクセス認証パラメーター](../../../integrations/csp_auth/authenticate_to_aws_resources.md#authentication-parameters-for-accessing-aws-s3) を参照してください。
 
 </TabItem>
@@ -569,6 +593,12 @@ S3 互換ストレージシステム（例: MinIO）を Iceberg クラスター�
 "aws.s3.access_key" = "<iam_user_access_key>",
 "aws.s3.secret_key" = "<iam_user_secret_key>"
 ```
+
+:::note
+
+SSE-C (`aws.s3.sse.type = sse-c`) には TLS が必要で、`aws.s3.enable_ssl = false` では使用できません。MinIO などの S3 互換システムで SSE-C テーブルを読み取るには、TLS を有効にしてください (`aws.s3.enable_ssl = true`)。
+
+:::
 
 MinIO およびその他の S3 互換システム用の `StorageCredentialParams`:
 

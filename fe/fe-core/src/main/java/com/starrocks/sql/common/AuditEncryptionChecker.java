@@ -123,6 +123,7 @@ public class AuditEncryptionChecker implements AstVisitorExtendInterface<Boolean
     private boolean hasSecretInProperties(Map<String, String> properties) {
         if (properties.containsKey(CloudConfigurationConstants.AWS_S3_ACCESS_KEY) ||
                 properties.containsKey(CloudConfigurationConstants.AWS_S3_SECRET_KEY) ||
+                properties.containsKey(CloudConfigurationConstants.AWS_S3_SSE_KEY) ||
                 properties.containsKey(CloudConfigurationConstants.AZURE_BLOB_SHARED_KEY) ||
                 properties.containsKey(CloudConfigurationConstants.AZURE_BLOB_SAS_TOKEN) ||
                 properties.containsKey(CloudConfigurationConstants.AZURE_BLOB_OAUTH2_CLIENT_ID) ||

@@ -544,6 +544,30 @@ If you choose AWS S3 as storage for your Iceberg cluster, take one of the follow
 - Required: No
 - Description:  The secret key of your IAM user. If you use the IAM user-based authentication method to access AWS S3, you must specify this parameter.
 
+###### aws.s3.sse.type
+
+- Required: No
+- Description: The S3 Server-Side Encryption type used by the objects of the Iceberg table. Valid values: `none` (default) and `sse-c` (Server-Side Encryption with Customer-provided keys). Set this to `sse-c` to read tables whose data and metadata files are encrypted with SSE-C. SSE-C applies to read operations only: an SSE-C catalog is read-only, so every data write and DDL mutation — INSERT, DELETE, TRUNCATE, CREATE/DROP TABLE, ALTER TABLE (including `ALTER TABLE ... EXECUTE` procedures), CREATE/ALTER VIEW, and CREATE/DROP DATABASE — is rejected. SSE-C requires a TLS connection, so `aws.s3.enable_ssl` must be `true` (the default) and `aws.s3.endpoint` must not use a plaintext `http://` scheme. SSE-C is configured per external catalog and is not supported on storage volumes. Available in this distribution's v4.1.7 build; it is not part of upstream StarRocks.
+
+###### aws.s3.sse.customer_key
+
+- Required: No
+- Description: The base64-encoded 256-bit AES key used to encrypt the objects. Required when `aws.s3.sse.type` is `sse-c`. The same key must have been used to write the objects, otherwise the read fails. This value is masked in `SHOW CREATE CATALOG`.
+
+###### aws.s3.sse.customer_key_md5
+
+- Required: No
+- Description: The base64-encoded MD5 digest of the raw (base64-decoded) customer key, as required by S3. Optional; StarRocks computes it from `aws.s3.sse.customer_key` when omitted. A supplied value that does not match the key fails catalog creation.
+
+:::note
+
+- `aws.s3.sse.*` is parsed by the generic AWS credential loader, so SSE-C also takes effect for other S3-backed catalogs (Hive, Hudi, Delta Lake) and for `FILES()` and broker load that read the same objects. For those, reads work but writes fail in the BE with no FE pre-check.
+- SSE-C is applied by the native S3 reader. The `libhdfs` fallback (`fallback_to_hadoop_fs_list` including `s3://` or `s3a://`) does not send the SSE-C headers, so reads routed through it fail.
+- Decrypted content may be cached on the local node: the BE local DataCache holds decrypted data-file blocks, and the FE `IcebergCachingFileIO` holds decrypted Iceberg metadata files (a JVM-wide memory cache plus an optional disk cache). These caches are keyed by file path, so a cache hit skips S3's per-request customer-key check — a second catalog, or the same catalog after an `ALTER CATALOG` to a different key, can read cached decrypted content. The caches are global, not per-catalog; the available switches are BE `datacache_enable` / session `enable_scan_datacache` (data) and FE `enable_iceberg_metadata_disk_cache` (metadata disk cache).
+- Do not enable AWS SDK trace/debug logging (`aws_sdk_logging_trace_enabled`) on BE/CN nodes that read SSE-C catalogs: the SDK logs request headers, which include the customer key.
+
+:::
+
 For information about how to choose an authentication method for accessing AWS S3 and how to configure an access control policy in AWS IAM Console, see [Authentication parameters for accessing AWS S3](../../../integrations/csp_auth/authenticate_to_aws_resources.md#authentication-parameters-for-accessing-aws-s3).
 
 </TabItem>
@@ -569,6 +593,12 @@ If you choose an S3-compatible storage system, such as MinIO, as storage for you
 "aws.s3.access_key" = "<iam_user_access_key>",
 "aws.s3.secret_key" = "<iam_user_secret_key>"
 ```
+
+:::note
+
+SSE-C (`aws.s3.sse.type = sse-c`) requires TLS and cannot be used with `aws.s3.enable_ssl = false`. To read SSE-C tables on MinIO or another S3-compatible system, enable TLS (`aws.s3.enable_ssl = true`).
+
+:::
 
 `StorageCredentialParams` for MinIO and other S3 compatible systems:
 

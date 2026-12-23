@@ -19,10 +19,15 @@ import org.apache.hadoop.fs.s3a.Constants;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
 
 public class CloudConfigurationApplierTest {
+
+    private static final String VALID_SSE_C_KEY =
+            Base64.getEncoder().encodeToString("0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.UTF_8));
 
     @Test
     public void testNullProps() {
@@ -61,6 +66,70 @@ public class CloudConfigurationApplierTest {
         Assertions.assertEquals("true", conf.get(Constants.SECURE_CONNECTIONS));
         Assertions.assertTrue(conf.get(Constants.AWS_CREDENTIALS_PROVIDER)
                 .contains("OverwriteAwsDefaultCredentialsProvider"));
+    }
+
+    @Test
+    public void testSseCApplied() {
+        Configuration conf = new Configuration();
+        Map<String, String> props = new HashMap<>();
+        props.put(CloudConfigurationConstants.AWS_S3_ACCESS_KEY, "ak");
+        props.put(CloudConfigurationConstants.AWS_S3_SECRET_KEY, "sk");
+        props.put(CloudConfigurationConstants.AWS_S3_SSE_TYPE, "sse-c");
+        props.put(CloudConfigurationConstants.AWS_S3_SSE_KEY, VALID_SSE_C_KEY);
+        CloudConfigurationApplier.applyCloudConfiguration(props, conf);
+
+        Assertions.assertEquals("SSE-C", conf.get("fs.s3a.encryption.algorithm"));
+        Assertions.assertEquals(VALID_SSE_C_KEY, conf.get("fs.s3a.encryption.key"));
+    }
+
+    @Test
+    public void testSseCMissingKeyRejected() {
+        Configuration conf = new Configuration();
+        Map<String, String> props = new HashMap<>();
+        props.put(CloudConfigurationConstants.AWS_S3_ACCESS_KEY, "ak");
+        props.put(CloudConfigurationConstants.AWS_S3_SECRET_KEY, "sk");
+        props.put(CloudConfigurationConstants.AWS_S3_SSE_TYPE, "sse-c");
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> CloudConfigurationApplier.applyCloudConfiguration(props, conf));
+    }
+
+    @Test
+    public void testSseCInvalidKeyRejected() {
+        Configuration conf = new Configuration();
+        Map<String, String> props = new HashMap<>();
+        props.put(CloudConfigurationConstants.AWS_S3_ACCESS_KEY, "ak");
+        props.put(CloudConfigurationConstants.AWS_S3_SECRET_KEY, "sk");
+        props.put(CloudConfigurationConstants.AWS_S3_SSE_TYPE, "sse-c");
+        props.put(CloudConfigurationConstants.AWS_S3_SSE_KEY,
+                Base64.getEncoder().encodeToString("too-short".getBytes(StandardCharsets.UTF_8)));
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> CloudConfigurationApplier.applyCloudConfiguration(props, conf));
+    }
+
+    @Test
+    public void testSseCKeyCanonicalized() {
+        Configuration conf = new Configuration();
+        Map<String, String> props = new HashMap<>();
+        props.put(CloudConfigurationConstants.AWS_S3_ACCESS_KEY, "ak");
+        props.put(CloudConfigurationConstants.AWS_S3_SECRET_KEY, "sk");
+        props.put(CloudConfigurationConstants.AWS_S3_SSE_TYPE, "sse-c");
+        // Unpadded and whitespace-wrapped input must be normalized to the canonical padded key.
+        props.put(CloudConfigurationConstants.AWS_S3_SSE_KEY, "  " + VALID_SSE_C_KEY.replace("=", "") + "  ");
+        CloudConfigurationApplier.applyCloudConfiguration(props, conf);
+
+        Assertions.assertEquals(VALID_SSE_C_KEY, conf.get("fs.s3a.encryption.key"));
+    }
+
+    @Test
+    public void testSseCNotAppliedByDefault() {
+        Configuration conf = new Configuration();
+        Map<String, String> props = new HashMap<>();
+        props.put(CloudConfigurationConstants.AWS_S3_ACCESS_KEY, "ak");
+        props.put(CloudConfigurationConstants.AWS_S3_SECRET_KEY, "sk");
+        CloudConfigurationApplier.applyCloudConfiguration(props, conf);
+
+        Assertions.assertNull(conf.get("fs.s3a.encryption.algorithm"));
+        Assertions.assertNull(conf.get("fs.s3a.encryption.key"));
     }
 
     @Test

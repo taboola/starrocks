@@ -816,4 +816,79 @@ TEST_F(S3FileSystemTest, test_write_with_direct_write_and_content_type) {
     EXPECT_OK(fs->delete_file(uri));
 }
 
+// Network-free: every S3 write/create entry point must reject SSE-C before any S3 request, because the output
+// streams never send the SSE-C customer-key headers (SSE-C applies to reads only). The rejection happens
+// before any client is created, so no bucket or endpoint is required. The suite name deliberately avoids
+// "S3" so it is not dropped by the WITH_AWS=OFF "*S3*" gtest filter.
+TEST(FsSseCWriteGuardTest, writes_rejected_for_sse_c) {
+    auto make_config = [](const std::map<std::string, std::string>& properties) {
+        TCloudConfiguration cloud_configuration;
+        cloud_configuration.__set_cloud_type(TCloudType::AWS);
+        cloud_configuration.__set_cloud_properties(properties);
+        return cloud_configuration;
+    };
+
+    // type=sse-c with a key: writes, renames and directory creation are all rejected.
+    {
+        auto config = make_config({{AWS_S3_SSE_TYPE, "sse-c"}, {AWS_S3_SSE_KEY, "base64-key"}});
+        FSOptions options(&config);
+        auto fs = new_fs_s3(options);
+
+        auto write_result = fs->new_writable_file("s3://bucket/sse-c-write.dat");
+        ASSERT_TRUE(write_result.status().is_not_supported()) << write_result.status();
+        ASSERT_NE(std::string::npos, write_result.status().to_string().find("SSE-C"));
+        ASSERT_TRUE(fs->rename_file("s3://bucket/a", "s3://bucket/b").is_not_supported());
+        ASSERT_TRUE(fs->create_dir("s3://bucket/dir").is_not_supported());
+    }
+
+    // type=sse-c but NO key: still rejected, so an incomplete config cannot slip a plaintext write through.
+    {
+        auto config = make_config({{AWS_S3_SSE_TYPE, "sse-c"}});
+        FSOptions options(&config);
+        auto fs = new_fs_s3(options);
+        ASSERT_TRUE(fs->new_writable_file("s3://bucket/sse-c-write.dat").status().is_not_supported());
+    }
+
+    // type is trimmed and matched case-insensitively.
+    {
+        auto config = make_config({{AWS_S3_SSE_TYPE, " SSE-C "}, {AWS_S3_SSE_KEY, "base64-key"}});
+        FSOptions options(&config);
+        auto fs = new_fs_s3(options);
+        ASSERT_TRUE(fs->new_writable_file("s3://bucket/sse-c-write.dat").status().is_not_supported());
+    }
+
+    // Negative cases are checked against the parser directly: calling new_writable_file here would reach
+    // new_s3client without credentials/SDK init and abort (DCHECK(false) "Unreachable!") under ASAN.
+    {
+        auto none = make_config({{AWS_S3_SSE_TYPE, "none"}});
+        FSOptions none_options(&none);
+        ASSERT_FALSE(sse_c_requested_in_options(none_options));
+
+        auto empty = make_config({});
+        FSOptions empty_options(&empty);
+        ASSERT_FALSE(sse_c_requested_in_options(empty_options));
+
+        // A non-AWS cloud type with a stray sse.type property must not be treated as SSE-C.
+        TCloudConfiguration non_aws;
+        non_aws.__set_cloud_type(TCloudType::AZURE);
+        non_aws.__set_cloud_properties({{AWS_S3_SSE_TYPE, "sse-c"}});
+        FSOptions non_aws_options(&non_aws);
+        ASSERT_FALSE(sse_c_requested_in_options(non_aws_options));
+    }
+
+    // Broker load / FILES() carry the cloud configuration inside THdfsProperties.
+    {
+        THdfsProperties hdfs_properties;
+        hdfs_properties.__set_cloud_configuration(
+                make_config({{AWS_S3_SSE_TYPE, "sse-c"}, {AWS_S3_SSE_KEY, "base64-key"}}));
+        TBrokerScanRangeParams scan_range_params;
+        scan_range_params.__set_hdfs_properties(hdfs_properties);
+        FSOptions options(&scan_range_params);
+        ASSERT_TRUE(sse_c_requested_in_options(options));
+
+        auto fs = new_fs_s3(options);
+        ASSERT_TRUE(fs->new_writable_file("s3://bucket/sse-c-write.dat").status().is_not_supported());
+    }
+}
+
 } // namespace starrocks

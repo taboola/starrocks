@@ -48,10 +48,12 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -63,6 +65,8 @@ import static com.starrocks.connector.share.credential.CloudConfigurationConstan
 import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_IAM_ROLE_ARN;
 import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_REGION;
 import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_SECRET_KEY;
+import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_SSE_KEY;
+import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_SSE_TYPE;
 import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_USE_AWS_SDK_DEFAULT_BEHAVIOR;
 import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_USE_INSTANCE_PROFILE;
 import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AZURE_ADLS2_ENDPOINT;
@@ -115,6 +119,37 @@ public class StorageVolumeTest {
                 .getRegion());
         Assertions.assertEquals("endpoint", ((AwsCloudConfiguration) cloudConfiguration).getAwsCloudCredential()
                 .getEndpoint());
+    }
+
+    @Test
+    public void testSseCRejectedOnCreate() {
+        Map<String, String> storageParams = new HashMap<>();
+        storageParams.put(AWS_S3_REGION, "region");
+        storageParams.put(AWS_S3_ENDPOINT, "endpoint");
+        storageParams.put(AWS_S3_ACCESS_KEY, "access_key");
+        storageParams.put(AWS_S3_SECRET_KEY, "secret_key");
+        storageParams.put(AWS_S3_SSE_TYPE, "sse-c");
+        storageParams.put(AWS_S3_SSE_KEY,
+                Base64.getEncoder().encodeToString(
+                        "0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.UTF_8)));
+
+        Assertions.assertThrows(DdlException.class, () ->
+                new StorageVolume("1", "test", "s3", Arrays.asList("s3://abc"), storageParams, true, ""));
+    }
+
+    @Test
+    public void testSseCRejectedOnAlter() throws AnalysisException, DdlException {
+        Map<String, String> storageParams = new HashMap<>();
+        storageParams.put(AWS_S3_REGION, "region");
+        storageParams.put(AWS_S3_ENDPOINT, "endpoint");
+        storageParams.put(AWS_S3_ACCESS_KEY, "access_key");
+        storageParams.put(AWS_S3_SECRET_KEY, "secret_key");
+        StorageVolume sv = new StorageVolume("1", "test", "s3", Arrays.asList("s3://abc"),
+                storageParams, true, "");
+
+        Map<String, String> alterParams = new HashMap<>();
+        alterParams.put(AWS_S3_SSE_TYPE, "sse-c");
+        Assertions.assertThrows(SemanticException.class, () -> sv.setCloudConfiguration(alterParams));
     }
 
     @Test
