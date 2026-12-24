@@ -292,7 +292,7 @@ select LO_ORDERDATE, sum(LO_REVENUE), max(LO_REVENUE), min(LO_REVENUE), bitmap_u
 drop materialized view mv2;
 -- result:
 -- !result
-CREATE MATERIALIZED VIEW mv0 REFRESH MANUAL 
+CREATE MATERIALIZED VIEW mv0 REFRESH DEFERRED MANUAL 
 PARTITION BY (LO_ORDERDATE)
 AS
 select LO_ORDERDATE, sum(LO_REVENUE), max(LO_REVENUE), min(LO_REVENUE), bitmap_union(to_bitmap(LO_REVENUE)), hll_union(hll_hash(LO_REVENUE)), percentile_union(percentile_hash(LO_REVENUE)), any_value(LO_REVENUE), bitmap_agg(LO_REVENUE), array_agg_distinct(LO_REVENUE) 
@@ -702,6 +702,7 @@ INSERT INTO dim_location_area values('1234567890', 'Zone-1'),
 -- !result
 CREATE MATERIALIZED VIEW mv_hourly_events
 DISTRIBUTED BY RANDOM
+REFRESH DEFERRED MANUAL
 Partition by (event_date)
 AS
 SELECT
