@@ -14,6 +14,7 @@
 
 #include "http/ev_http_server.h"
 
+#include <event2/bufferevent.h>
 #include <fcntl.h>
 #include <gtest/gtest.h>
 #include <netinet/in.h>
@@ -301,8 +302,8 @@ TEST_F(EvHttpServerTest, stop_right_after_start) {
     }
 }
 
-// Runs stop() while `held_worker` is held at `held_point`, then requires join() to return without closing a
-// foreign fd. `expect_own_listener` keeps a reuseport test from passing on the dup fallback.
+// Runs stop() while `held_worker` is held at `held_point`, then requires every listener to be shut down once the
+// workers exited and join() not to close a foreign fd. `expect_own_listener` rules out the dup fallback.
 static void verify_stop_with_held_worker(const char* held_point, int num_workers, int held_worker,
                                          bool expect_own_listener) {
     // Shared with the sync point callbacks, which can outlive the test if join() hangs.
@@ -312,6 +313,8 @@ static void verify_stop_with_held_worker(const char* held_point, int num_workers
         std::vector<int> foreign_fds;
         std::map<int, bool> own_listener; // worker -> has its own SO_REUSEPORT listener
         std::atomic<bool> held_worker_dispatched{false};
+        int port = 0;
+        int connect_errno = 0;
     };
     auto state = std::make_shared<State>();
 
@@ -331,22 +334,30 @@ static void verify_stop_with_held_worker(const char* held_point, int num_workers
     });
     SyncPoint::GetInstance()->SetCallBack("EvHttpServer::join:before_evhttp_free", [state, num_workers](void*) {
         std::lock_guard<std::mutex> l(state->mutex);
+        const int probe = ::socket(AF_INET, SOCK_STREAM, 0);
+        state->connect_errno = connect_loopback(probe, state->port) == 0 ? 0 : errno;
+        ::close(probe);
         for (int i = 0; i < num_workers + 1; ++i) {
             int fd = ::socket(AF_INET, SOCK_STREAM, 0);
             if (fd >= 0) state->foreign_fds.push_back(fd);
         }
     });
     SyncPoint::GetInstance()->EnableProcessing();
+    EvHttpServer* server = nullptr;
     DeferOp defer([&]() {
         state->gate.released.count_down();
         SyncPoint::GetInstance()->DisableProcessing();
+        if (server != nullptr) {
+            server->stop();
+            EXPECT_TRUE(join_and_delete(server, state));
+        }
         SyncPoint::GetInstance()->ClearCallBack(held_point);
         SyncPoint::GetInstance()->ClearCallBack("EvHttpServer::worker:before_dispatch");
         SyncPoint::GetInstance()->ClearCallBack("EvHttpServer::worker:listener_selected");
         SyncPoint::GetInstance()->ClearCallBack("EvHttpServer::join:before_evhttp_free");
     });
 
-    auto* server = new EvHttpServer(0, num_workers);
+    server = new EvHttpServer(0, num_workers);
     ASSERT_OK(server->start());
     ASSERT_TRUE(state->gate.held.wait_for(kTimeout));
     {
@@ -356,14 +367,16 @@ static void verify_stop_with_held_worker(const char* held_point, int num_workers
         EXPECT_EQ(expect_own_listener, state->own_listener[held_worker]);
     }
 
+    state->port = server->get_real_port();
     server->stop();
     state->gate.released.count_down();
-    ASSERT_TRUE(join_and_delete(server));
+    ASSERT_TRUE(join_and_delete(std::exchange(server, nullptr)));
     if (held_before_publish) {
         EXPECT_FALSE(state->held_worker_dispatched);
     }
 
     std::lock_guard<std::mutex> l(state->mutex);
+    EXPECT_EQ(ECONNREFUSED, state->connect_errno) << "a listener is still open after the workers exited";
     ASSERT_EQ(num_workers + 1, state->foreign_fds.size());
     for (int fd : state->foreign_fds) {
         EXPECT_NE(-1, ::fcntl(fd, F_GETFD)) << "fd " << fd << " was closed by EvHttpServer::join()";
@@ -401,8 +414,10 @@ public:
 
     int on_header(HttpRequest* req) override {
         ++headers;
-        base = evhttp_connection_get_base(evhttp_request_get_connection(req->get_evhttp_request()));
+        auto* connection = evhttp_request_get_connection(req->get_evhttp_request());
+        base = evhttp_connection_get_base(connection);
         req->set_handler_ctx(this);
+        bufferevent_setwatermark(evhttp_connection_get_bufferevent(connection), EV_READ, body_size, 0);
         header_done.count_down();
         return 0;
     }
@@ -423,6 +438,7 @@ public:
     bool progressive = false;
     std::function<void()> chunk_hook;
     std::function<void()> handle_hook;
+    std::atomic<size_t> body_size{0};
 
     std::atomic<int> headers{0};
     std::atomic<int> chunks{0};
@@ -495,8 +511,9 @@ protected:
         ASSERT_EQ(bytes.size(), ::send(_client, bytes.data(), bytes.size(), 0));
     }
 
-    // The body goes out once the headers were processed, so the worker reads it in a later libevent event.
+    // The body is sent once the headers were processed; the read watermark makes libevent parse it in one event.
     void send_headers_then_body(const std::string& framing, const std::string& body) {
+        _state->handler.body_size = body.size();
         ASSERT_NO_FATAL_FAILURE(send_bytes("POST /stop HTTP/1.1\r\n" + framing + "\r\n\r\n"));
         ASSERT_TRUE(_state->handler.header_done.wait_for(kTimeout));
         send_bytes(body);
@@ -616,11 +633,8 @@ TEST_F(EvHttpServerStopTest, stop_during_last_chunk_finishes_request) {
 // A wake pipe that cannot be created fails start() after _bind() opened the listener. join() is
 // not called then, so start() itself must release the listener: connecting to the port must be refused.
 TEST_F(EvHttpServerTest, start_failure_releases_listener) {
-    std::atomic<int> pipe_calls{0};
-    SyncPoint::GetInstance()->SetCallBack("EvHttpServer::start:inject_wake_pipe_failure", [&](void* arg) {
-        // the second worker's pipe fails, so the first one has to be rolled back as well
-        if (pipe_calls.fetch_add(1) == 1) *static_cast<bool*>(arg) = true;
-    });
+    SyncPoint::GetInstance()->SetCallBack("EvHttpServer::start:inject_wake_pipe_failure",
+                                          [](void* arg) { *static_cast<bool*>(arg) = true; });
     SyncPoint::GetInstance()->EnableProcessing();
     DeferOp defer([&]() {
         SyncPoint::GetInstance()->DisableProcessing();
@@ -631,7 +645,6 @@ TEST_F(EvHttpServerTest, start_failure_releases_listener) {
     const Status st = server.start();
     ASSERT_FALSE(st.ok());
     EXPECT_NE(std::string::npos, st.message().find("wake pipe")) << st.to_string();
-    EXPECT_EQ(2, pipe_calls.load());
     const int port = server.get_real_port();
     ASSERT_GT(port, 0);
 

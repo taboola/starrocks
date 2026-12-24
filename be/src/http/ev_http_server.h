@@ -89,11 +89,6 @@ public:
     int get_real_port() { return _real_port; }
 
 private:
-    struct WakePipe {
-        butil::fd_guard read_end;
-        butil::fd_guard write_end;
-    };
-
     Status _bind();
     HttpHandler* _find_handler(HttpRequest* req);
 
@@ -115,8 +110,9 @@ private:
     // mode is disabled — in that case all workers share `_server_fd`.
     std::vector<int> _worker_fds;
     std::vector<std::thread> _workers;
-    // One per worker: stop() writes to it, and an event on the worker's loop breaks that loop.
-    std::vector<WakePipe> _wake_pipes;
+    // stop() writes one byte that is never read, so the event every worker has on the read end breaks its loop.
+    butil::fd_guard _wake_read_fd;
+    butil::fd_guard _wake_write_fd;
 
     pthread_rwlock_t _rw_lock;
 
