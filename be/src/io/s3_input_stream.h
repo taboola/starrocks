@@ -67,8 +67,7 @@ public:
     int64_t get_read_ahead_size() const { return _read_ahead_size; }
 
 private:
-    // Stamps the SSE-C customer-key headers onto a GetObject/HeadObject request. "AES256" is the single
-    // algorithm AWS allows for SSE-C. The MD5 header is only sent when supplied (an empty one is rejected).
+    // "AES256" is the only algorithm SSE-C allows. S3 rejects an empty MD5 header.
     template <typename Request>
     void apply_sse_customer_key(Request& request) const {
         if (!_sse_customer_key.empty()) {

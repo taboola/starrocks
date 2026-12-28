@@ -201,8 +201,6 @@ public class IcebergCachingFileIO implements FileIO, HadoopConfigurable {
         }
     }
 
-    // Masks credentials (SSE-C key and vended S3 secret/session token) before the properties reach a log or
-    // exception message.
     private String maskedProperties() {
         Map<String, String> masked = new HashMap<>(properties);
         CredentialUtil.maskCredential(masked);

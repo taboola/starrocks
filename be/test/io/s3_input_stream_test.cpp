@@ -230,20 +230,14 @@ TEST_F(S3InputStreamTest, test_prefetch) {
     ASSERT_EQ("012345", std::string_view(buf, r));
 }
 
-// Network-free: verifies that apply_sse_customer_key stamps the SSE-C headers onto GetObject/HeadObject
-// requests when (and only when) a customer key is configured. Setting request fields does not require the
-// AWS SDK to be initialized, so this runs without Aws::InitAPI (calling Aws::ShutdownAPI here would tear the
-// SDK down for sibling tests) and without an S3 bucket. The suite name avoids "S3" so it is not dropped by
-// the WITH_AWS=OFF "*S3*" gtest filter.
+// The suite name avoids "S3": the default gtest filter excludes *S3*.
 TEST(SseCInputStreamHeaderTest, apply_sse_customer_key) {
     S3InputStream stream(nullptr, "bucket", "object");
 
-    // Not configured: request stays untouched.
     Aws::S3::Model::GetObjectRequest disabled;
     stream.apply_sse_customer_key(disabled);
     EXPECT_FALSE(disabled.SSECustomerKeyHasBeenSet());
 
-    // Configured with key + md5: GetObject carries algorithm/key/md5.
     stream.set_sse_customer_key("base64-key", "base64-md5");
     Aws::S3::Model::GetObjectRequest get_request;
     stream.apply_sse_customer_key(get_request);
@@ -252,13 +246,13 @@ TEST(SseCInputStreamHeaderTest, apply_sse_customer_key) {
     EXPECT_EQ("base64-key", get_request.GetSSECustomerKey());
     EXPECT_EQ("base64-md5", get_request.GetSSECustomerKeyMD5());
 
-    // HeadObject carries the same headers (required for get_size()).
     Aws::S3::Model::HeadObjectRequest head_request;
     stream.apply_sse_customer_key(head_request);
     EXPECT_TRUE(head_request.SSECustomerKeyHasBeenSet());
+    EXPECT_EQ("AES256", head_request.GetSSECustomerAlgorithm());
     EXPECT_EQ("base64-key", head_request.GetSSECustomerKey());
+    EXPECT_EQ("base64-md5", head_request.GetSSECustomerKeyMD5());
 
-    // Empty md5: the key/algorithm are sent but no (empty) MD5 header, which S3 would reject.
     stream.set_sse_customer_key("base64-key", "");
     Aws::S3::Model::GetObjectRequest no_md5;
     stream.apply_sse_customer_key(no_md5);

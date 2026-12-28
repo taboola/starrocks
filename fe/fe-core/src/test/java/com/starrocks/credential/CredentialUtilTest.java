@@ -92,6 +92,26 @@ public class CredentialUtilTest {
     }
 
     @Test
+    public void testMaskEveryCaseVariantOfSseKey() {
+        Map<String, String> properties = new HashMap<>();
+        properties.put("iceberg.catalog.s3.sse.key", "lowercase-variant-value");
+        properties.put("iceberg.catalog.S3.SSE.KEY", "mixedcase-variant-value");
+        CredentialUtil.maskCredential(properties);
+        Assertions.assertFalse(properties.get("iceberg.catalog.s3.sse.key").contains("lowercase-variant"));
+        Assertions.assertFalse(properties.get("iceberg.catalog.S3.SSE.KEY").contains("mixedcase-variant"));
+    }
+
+    @Test
+    public void testMaskS3FileIOSessionCredentials() {
+        Map<String, String> properties = new HashMap<>();
+        properties.put("s3.secret-access-key", "fake-secret-value");
+        properties.put("s3.session-token", "fake-token-value");
+        CredentialUtil.maskCredential(properties);
+        Assertions.assertEquals("fa******ue", properties.get("s3.secret-access-key"));
+        Assertions.assertEquals("fa******ue", properties.get("s3.session-token"));
+    }
+
+    @Test
     public void testMaskIcebergRestCatalogCredential() {
         Map<String, String> properties = new HashMap<>();
         String key = IcebergCatalogProperties.ICEBERG_CUSTOM_PROPERTIES_PREFIX +

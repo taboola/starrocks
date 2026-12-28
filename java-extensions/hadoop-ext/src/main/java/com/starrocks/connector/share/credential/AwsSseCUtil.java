@@ -52,13 +52,11 @@ public class AwsSseCUtil {
             return null;
         }
         String type = properties.get(CloudConfigurationConstants.AWS_S3_SSE_TYPE);
-        // An explicit type = "none" disables SSE-C and leaves any stale key in the merged (putAll) properties
-        // alone, so ALTER CATALOG ... SET ("aws.s3.sse.type" = "none") works without an UNSET.
+        // 'none' ignores a stale key: ALTER CATALOG merges properties and has no UNSET.
         if (type != null && CloudConfigurationConstants.AWS_S3_SSE_TYPE_NONE.equalsIgnoreCase(type.trim())) {
             return null;
         }
-        // A missing/empty type with a stray key or md5 is a typo that would silently disable SSE-C and make
-        // every read return encrypted bytes, so reject it.
+        // A key or MD5 without a type would silently leave SSE-C off, and S3 would then reject the reads.
         if (type == null || type.trim().isEmpty()) {
             String orphanKey = properties.get(CloudConfigurationConstants.AWS_S3_SSE_KEY);
             String orphanMd5 = properties.get(CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5);
@@ -119,10 +117,8 @@ public class AwsSseCUtil {
     }
 
     /**
-     * Rejects SSE-C over a non-TLS connection: the customer key travels on every request, so S3 requires HTTPS
-     * and sending it over plain HTTP would expose it. Checks both {@code aws.s3.enable_ssl} and an explicit
-     * {@code http://} scheme in {@code aws.s3.endpoint} (enable_ssl stays true by default even when the
-     * endpoint is http://). No-op when SSE-C is not requested.
+     * Rejects SSE-C over plain HTTP, which would expose the customer key sent with every request. The endpoint
+     * scheme is checked too because {@code aws.s3.enable_ssl} stays true for an {@code http://} endpoint.
      */
     public static void validateSseCTls(Map<String, String> properties) {
         if (!isSseCEnabled(properties)) {

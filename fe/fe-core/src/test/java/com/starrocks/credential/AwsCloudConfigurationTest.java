@@ -42,6 +42,8 @@ public class AwsCloudConfigurationTest {
 
     private static final String VALID_SSE_C_KEY =
             Base64.getEncoder().encodeToString("0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.UTF_8));
+    private static final String OTHER_SSE_C_KEY =
+            Base64.getEncoder().encodeToString("abcdef0123456789abcdef0123456789".getBytes(StandardCharsets.UTF_8));
 
     @Test
     public void testUseAwsSDKDefaultBehavior() throws Exception {
@@ -350,50 +352,6 @@ public class AwsCloudConfigurationTest {
     }
 
     @Test
-    public void testCopySseCFromReattachesToVendedConfiguration() {
-        Map<String, String> catalogProps = new HashMap<>();
-        catalogProps.put("aws.s3.access_key", "ak");
-        catalogProps.put("aws.s3.secret_key", "sk");
-        catalogProps.put("aws.s3.sse.type", "sse-c");
-        catalogProps.put("aws.s3.sse.customer_key", VALID_SSE_C_KEY);
-        AwsCloudConfiguration catalog = (AwsCloudConfiguration)
-                CloudConfigurationFactory.buildCloudConfigurationForStorage(catalogProps);
-        Assertions.assertTrue(catalog.isEnableSseC());
-
-        Map<String, String> vendedProps = new HashMap<>();
-        vendedProps.put("aws.s3.access_key", "session-ak");
-        vendedProps.put("aws.s3.secret_key", "session-sk");
-        AwsCloudConfiguration vended = (AwsCloudConfiguration)
-                CloudConfigurationFactory.buildCloudConfigurationForStorage(vendedProps);
-        Assertions.assertFalse(vended.isEnableSseC());
-
-        vended.copySseCFrom(catalog);
-        Assertions.assertTrue(vended.isEnableSseC());
-
-        TCloudConfiguration tCloudConfiguration = new TCloudConfiguration();
-        vended.toThrift(tCloudConfiguration);
-        Map<String, String> thriftProperties = tCloudConfiguration.getCloud_properties();
-        Assertions.assertEquals("sse-c", thriftProperties.get("aws.s3.sse.type"));
-        Assertions.assertEquals(VALID_SSE_C_KEY, thriftProperties.get("aws.s3.sse.customer_key"));
-        String expectedMd5 = AwsSseCUtil.computeMd5(Base64.getDecoder().decode(VALID_SSE_C_KEY));
-        Assertions.assertEquals(expectedMd5, thriftProperties.get("aws.s3.sse.customer_key_md5"));
-    }
-
-    @Test
-    public void testCopySseCFromNoopWhenSourceHasNone() {
-        Map<String, String> props = new HashMap<>();
-        props.put("aws.s3.access_key", "ak");
-        props.put("aws.s3.secret_key", "sk");
-        AwsCloudConfiguration target = (AwsCloudConfiguration)
-                CloudConfigurationFactory.buildCloudConfigurationForStorage(props);
-        AwsCloudConfiguration source = (AwsCloudConfiguration)
-                CloudConfigurationFactory.buildCloudConfigurationForStorage(new HashMap<>(props));
-
-        target.copySseCFrom(source);
-        Assertions.assertFalse(target.isEnableSseC());
-    }
-
-    @Test
     public void testSseCRequiresHttps() {
         Map<String, String> properties = new HashMap<>();
         properties.put("aws.s3.access_key", "ak");
@@ -407,9 +365,6 @@ public class AwsCloudConfigurationTest {
 
     @Test
     public void testSseCSurvivesVendedCredentialsBuild() {
-        // A REST vended-credentials catalog has only session credentials plus SSE-C; the configuration rebuilt
-        // from the vended properties must still carry SSE-C so BE data reads keep sending the headers. The
-        // vended builder reads the Iceberg-native s3.* session-credential keys, not aws.s3.*.
         Map<String, String> properties = new HashMap<>();
         properties.put(S3FileIOProperties.ACCESS_KEY_ID, "session-ak");
         properties.put(S3FileIOProperties.SECRET_ACCESS_KEY, "session-sk");
@@ -424,8 +379,6 @@ public class AwsCloudConfigurationTest {
 
     @Test
     public void testSseCSurvivesVendedCredentialsBuildFromNativeKeys() {
-        // A REST server may vend the Iceberg-native s3.sse.* keys in the table io properties (rather than the
-        // StarRocks aws.s3.sse.* spelling); they must still translate to SSE-C on the rebuilt configuration.
         Map<String, String> properties = new HashMap<>();
         properties.put(S3FileIOProperties.ACCESS_KEY_ID, "session-ak");
         properties.put(S3FileIOProperties.SECRET_ACCESS_KEY, "session-sk");
@@ -440,8 +393,7 @@ public class AwsCloudConfigurationTest {
 
     @Test
     public void testVendedCredentialsTranslatesUppercaseNativeSseType() {
-        // Iceberg matches the sse type case-insensitively, so a server vending s3.sse.type = CUSTOM must still
-        // translate to SSE-C on the rebuilt configuration (otherwise FE reads use SSE-C but BE does not).
+        // Iceberg matches the sse type ignoring case.
         Map<String, String> properties = new HashMap<>();
         properties.put(S3FileIOProperties.ACCESS_KEY_ID, "session-ak");
         properties.put(S3FileIOProperties.SECRET_ACCESS_KEY, "session-sk");
@@ -468,30 +420,68 @@ public class AwsCloudConfigurationTest {
     }
 
     @Test
-    public void testSseCWithoutStaticCredentialsDoesNotCrash() {
-        // No static credentials: the provider returns null and the typed configuration is CloudType.DEFAULT,
-        // which applies cleanly. (The end-to-end no-static-creds CREATE path runs through IcebergConnector,
-        // which is where the round-2 crash lived.)
-        Map<String, String> properties = new HashMap<>();
-        properties.put("aws.s3.sse.type", "sse-c");
-        properties.put("aws.s3.sse.customer_key", VALID_SSE_C_KEY);
-        CloudConfiguration cloudConfiguration =
-                CloudConfigurationFactory.buildCloudConfigurationForStorage(properties);
-        Assertions.assertEquals(CloudType.DEFAULT, cloudConfiguration.getCloudType());
-        Configuration configuration = new Configuration();
-        cloudConfiguration.applyToConfiguration(configuration);
+    public void testVendedNativeSseKeyWinsOverAwsSseKey() {
+        Map<String, String> thriftProperties = vendedThriftProperties(Map.of(
+                "aws.s3.sse.type", "sse-c",
+                "aws.s3.sse.customer_key", VALID_SSE_C_KEY,
+                S3FileIOProperties.SSE_TYPE, " Custom ",
+                S3FileIOProperties.SSE_KEY, OTHER_SSE_C_KEY));
+        Assertions.assertEquals(OTHER_SSE_C_KEY, thriftProperties.get("aws.s3.sse.customer_key"));
+        Assertions.assertEquals(AwsSseCUtil.computeMd5(Base64.getDecoder().decode(OTHER_SSE_C_KEY)),
+                thriftProperties.get("aws.s3.sse.customer_key_md5"));
+    }
+
+    @Test
+    public void testVendedNativeCustomTypeWinsOverAwsNone() {
+        Map<String, String> thriftProperties = vendedThriftProperties(Map.of(
+                "aws.s3.sse.type", "none",
+                S3FileIOProperties.SSE_TYPE, S3FileIOProperties.SSE_TYPE_CUSTOM,
+                S3FileIOProperties.SSE_KEY, OTHER_SSE_C_KEY));
+        Assertions.assertEquals("sse-c", thriftProperties.get("aws.s3.sse.type"));
+        Assertions.assertEquals(OTHER_SSE_C_KEY, thriftProperties.get("aws.s3.sse.customer_key"));
+    }
+
+    @Test
+    public void testVendedNativeNonCustomTypeWinsOverAwsSseC() {
+        for (String nativeType : new String[] {S3FileIOProperties.SSE_TYPE_NONE, S3FileIOProperties.SSE_TYPE_KMS}) {
+            Map<String, String> thriftProperties = vendedThriftProperties(Map.of(
+                    "aws.s3.sse.type", "sse-c",
+                    "aws.s3.sse.customer_key", VALID_SSE_C_KEY,
+                    S3FileIOProperties.SSE_TYPE, nativeType));
+            Assertions.assertFalse(thriftProperties.containsKey("aws.s3.sse.type"), nativeType);
+            Assertions.assertFalse(thriftProperties.containsKey("aws.s3.sse.customer_key"), nativeType);
+        }
+    }
+
+    @Test
+    public void testVendedInvalidNativeSseKeyNamesItsOrigin() {
+        Map<String, String> sseProperties = Map.of(
+                S3FileIOProperties.SSE_TYPE, S3FileIOProperties.SSE_TYPE_CUSTOM,
+                S3FileIOProperties.SSE_KEY, "c2hvcnQ=");
+        IllegalArgumentException e = Assertions.assertThrows(IllegalArgumentException.class,
+                () -> vendedThriftProperties(sseProperties));
+        Assertions.assertTrue(e.getMessage().startsWith("Invalid SSE-C settings in the table's s3.sse.* properties: "),
+                e.getMessage());
+        Assertions.assertNotNull(e.getCause());
+    }
+
+    private static Map<String, String> vendedThriftProperties(Map<String, String> sseProperties) {
+        Map<String, String> properties = new HashMap<>(sseProperties);
+        properties.put(S3FileIOProperties.ACCESS_KEY_ID, "session-ak");
+        properties.put(S3FileIOProperties.SECRET_ACCESS_KEY, "session-sk");
+        properties.put(S3FileIOProperties.SESSION_TOKEN, "session-token");
+        TCloudConfiguration tCloudConfiguration = new TCloudConfiguration();
+        CloudConfigurationFactory.buildCloudConfigurationForVendedCredentials(properties, "s3://bucket/db/tbl")
+                .toThrift(tCloudConfiguration);
+        return tCloudConfiguration.getCloud_properties();
     }
 
     @Test
     public void testSseCConfStringMasksKeyAndVariesByKey() {
-        String keyB = Base64.getEncoder().encodeToString(
-                "abcdef0123456789abcdef0123456789".getBytes(StandardCharsets.UTF_8));
         AwsCloudConfiguration configA = buildSseCWithStaticCreds(VALID_SSE_C_KEY);
-        AwsCloudConfiguration configB = buildSseCWithStaticCreds(keyB);
-        // The raw key never appears in the conf string (logged form); it carries only the MD5, which differs
-        // between two different keys.
+        AwsCloudConfiguration configB = buildSseCWithStaticCreds(OTHER_SSE_C_KEY);
         Assertions.assertFalse(configA.toConfString().contains(VALID_SSE_C_KEY));
-        Assertions.assertFalse(configB.toConfString().contains(keyB));
+        Assertions.assertFalse(configB.toConfString().contains(OTHER_SSE_C_KEY));
         Assertions.assertNotEquals(configA.toConfString(), configB.toConfString());
     }
 

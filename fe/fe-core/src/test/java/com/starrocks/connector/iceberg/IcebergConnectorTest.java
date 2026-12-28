@@ -14,9 +14,14 @@
 
 package com.starrocks.connector.iceberg;
 
+import com.starrocks.connector.ConnectorContext;
 import com.starrocks.connector.exception.StarRocksConnectorException;
+import com.starrocks.connector.iceberg.rest.IcebergRESTCatalog;
 import com.starrocks.connector.share.credential.AwsSseCUtil;
 import com.starrocks.connector.share.credential.CloudConfigurationConstants;
+import mockit.Mock;
+import mockit.MockUp;
+import org.apache.hadoop.conf.Configuration;
 import org.apache.iceberg.aws.s3.S3FileIOProperties;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -79,5 +84,83 @@ public class IcebergConnectorTest {
         properties.put(S3FileIOProperties.SSE_KEY, "native-key");
         Assertions.assertThrows(StarRocksConnectorException.class,
                 () -> IcebergConnector.withIcebergSseProperties(properties));
+
+        properties.remove(S3FileIOProperties.SSE_KEY);
+        properties.put("iceberg.catalog.S3.SSE.KEY", "native-key");
+        Assertions.assertThrows(StarRocksConnectorException.class,
+                () -> IcebergConnector.withIcebergSseProperties(properties));
+    }
+
+    // A REST catalog without static AWS credentials, as used with vended credentials.
+    private static Map<String, String> restSseCProperties() {
+        Map<String, String> properties = new HashMap<>();
+        properties.put("iceberg.catalog.type", "rest");
+        properties.put("enable_iceberg_metadata_cache", "false");
+        properties.put(CloudConfigurationConstants.AWS_S3_SSE_TYPE, "sse-c");
+        properties.put(CloudConfigurationConstants.AWS_S3_SSE_KEY, VALID_SSE_C_KEY);
+        return properties;
+    }
+
+    // The constructor builds the native catalog, which for REST would contact the server.
+    private static void mockRestCatalog(Map<String, String> nativeProperties) {
+        new MockUp<IcebergRESTCatalog>() {
+            @Mock
+            public void $init(String name, Configuration conf, Map<String, String> properties) {
+                nativeProperties.putAll(properties);
+            }
+        };
+    }
+
+    private static void createConnector(Map<String, String> properties) {
+        new IcebergConnector(new ConnectorContext("ice", "iceberg", properties)).shutdown();
+    }
+
+    private static void assertRejected(Map<String, String> properties, String reason) {
+        IllegalArgumentException error =
+                Assertions.assertThrows(IllegalArgumentException.class, () -> createConnector(properties));
+        Assertions.assertTrue(error.getMessage().contains(reason), error.getMessage());
+    }
+
+    @Test
+    public void testSseCWithoutStaticCredentialsReachesNativeCatalog() {
+        Map<String, String> nativeProperties = new HashMap<>();
+        mockRestCatalog(nativeProperties);
+        createConnector(restSseCProperties());
+
+        Assertions.assertEquals(S3FileIOProperties.SSE_TYPE_CUSTOM, nativeProperties.get(S3FileIOProperties.SSE_TYPE));
+        Assertions.assertEquals(VALID_SSE_C_KEY, nativeProperties.get(S3FileIOProperties.SSE_KEY));
+        Assertions.assertEquals(AwsSseCUtil.computeMd5(Base64.getDecoder().decode(VALID_SSE_C_KEY)),
+                nativeProperties.get(S3FileIOProperties.SSE_MD5));
+    }
+
+    @Test
+    public void testSseCRejectsPlaintextEndpoint() {
+        mockRestCatalog(new HashMap<>());
+        for (String endpointKey : new String[] {"aws.s3.endpoint", "iceberg.catalog.aws.s3.endpoint",
+                "Iceberg.Catalog.AWS.S3.Endpoint"}) {
+            Map<String, String> properties = restSseCProperties();
+            properties.put(endpointKey, "http://minio.example:9000");
+            assertRejected(properties, "requires TLS");
+        }
+
+        Map<String, String> properties = restSseCProperties();
+        properties.put("iceberg.catalog.aws.s3.endpoint", "https://minio.example:9000");
+        Assertions.assertDoesNotThrow(() -> createConnector(properties));
+
+        // BE reads aws.s3.endpoint, so an https override for the FE does not excuse it.
+        properties.put("aws.s3.endpoint", "http://minio.example:9000");
+        assertRejected(properties, "requires TLS");
+
+        properties.put("aws.s3.endpoint", "https://minio.example:9000");
+        properties.remove("iceberg.catalog.aws.s3.endpoint");
+        properties.put("Iceberg.Catalog.AWS.S3.Endpoint", "http://minio.example:9000");
+        assertRejected(properties, "requires TLS");
+    }
+
+    @Test
+    public void testSseCInvalidKeyWithoutStaticCredentialsIsRejected() {
+        Map<String, String> properties = restSseCProperties();
+        properties.put(CloudConfigurationConstants.AWS_S3_SSE_KEY, "too-short");
+        assertRejected(properties, "256-bit");
     }
 }

@@ -178,7 +178,6 @@ public class CatalogMgr {
         }
     }
 
-    // Masks credentials (including the SSE-C key) in a catalog config before it goes into a log message.
     private static Map<String, String> maskedConfig(Map<String, String> config) {
         Map<String, String> masked = new HashMap<>(config);
         CredentialUtil.maskCredential(masked);

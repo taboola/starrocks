@@ -127,18 +127,24 @@ public class IcebergConnector implements Connector {
         }
     }
 
-    // Validate SSE-C at catalog creation. loadCommonFields validates it too, but only for catalogs with static
-    // AWS credentials; a REST vended-credentials catalog (CloudType.DEFAULT) never runs that loader.
+    // Without an aws.s3 authentication method (e.g. REST vended credentials) the AWS loader, which validates SSE-C, is skipped.
     private static void validateSseC(Map<String, String> properties) {
         AwsSseCUtil.validateAndGetKeyMd5(properties);
         if (AwsSseCUtil.isSseCEnabled(properties)) {
             checkNoNativeSseConflict(properties);
             AwsSseCUtil.validateSseCTls(properties);
+            // Native catalogs strip the prefix, so a prefixed endpoint overrides aws.s3.endpoint in the FE.
+            properties.forEach((key, value) -> {
+                if (key.equalsIgnoreCase(ICEBERG_CUSTOM_PROPERTIES_PREFIX + CloudConfigurationConstants.AWS_S3_ENDPOINT)) {
+                    Map<String, String> overridden = new HashMap<>(properties);
+                    overridden.put(CloudConfigurationConstants.AWS_S3_ENDPOINT, value);
+                    AwsSseCUtil.validateSseCTls(overridden);
+                }
+            });
         }
     }
 
-    // Reject configuring SSE-C through both aws.s3.sse.* and the Iceberg-native s3.sse.* keys (the translation
-    // below would overwrite theirs). Case-insensitive: native catalogs lowercase iceberg.catalog.* keys.
+    // The translation below would overwrite native s3.sse.* keys. Native catalogs lower-case iceberg.catalog.* keys.
     private static void checkNoNativeSseConflict(Map<String, String> catalogProperties) {
         Set<String> nativeSseKeys = new HashSet<>();
         for (String sseKey : new String[] {S3FileIOProperties.SSE_TYPE, S3FileIOProperties.SSE_KEY,
@@ -155,14 +161,12 @@ public class IcebergConnector implements Connector {
         }
     }
 
-    // Translate aws.s3.sse.* into the Iceberg s3.sse.* properties S3FileIO uses for its metadata requests. The
-    // key goes only into the map handed to the native catalog, never the stored properties (not in SHOW CREATE).
+    // S3FileIO reads s3.sse.*; add them to a copy so the key stays out of the stored catalog properties.
     @VisibleForTesting
     static Map<String, String> withIcebergSseProperties(Map<String, String> catalogProperties) {
         if (!AwsSseCUtil.isSseCEnabled(catalogProperties)) {
             return catalogProperties;
         }
-        // checkNoNativeSseConflict guards the overwrite below; validateAndGetKeyMd5 computes the MD5 header.
         checkNoNativeSseConflict(catalogProperties);
         String keyMd5 = AwsSseCUtil.validateAndGetKeyMd5(catalogProperties);
         Map<String, String> augmented = new HashMap<>(catalogProperties);

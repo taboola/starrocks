@@ -16,10 +16,10 @@ package com.starrocks.connector.iceberg;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import com.starrocks.catalog.Catalog;
 import com.starrocks.catalog.IcebergTable;
 import com.starrocks.common.util.TimeUtils;
 import com.starrocks.connector.CatalogConnector;
-import com.starrocks.connector.ConnectorMetadata;
 import com.starrocks.connector.exception.StarRocksConnectorException;
 import com.starrocks.connector.share.credential.AwsSseCUtil;
 import com.starrocks.credential.CloudConfiguration;
@@ -55,7 +55,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Supplier;
 
 public final class IcebergUtil {
     public static String fileName(String path) {
@@ -278,109 +277,56 @@ public final class IcebergUtil {
         CatalogConnector connector = GlobalStateMgr.getCurrentState().getConnectorMgr().getConnector(catalogName);
         Preconditions.checkState(connector != null,
                 String.format("connector of catalog %s should not be null", catalogName));
-        ConnectorMetadata metadata = connector.getMetadata();
-
-        // SSE-C is a catalog-level setting, but the vended-credentials builders rebuild the configuration from
-        // only the session credentials, so merge it back in. getCatalogProperties() is fetched lazily, only
-        // when the merge needs it.
-        CloudConfiguration catalogCloudConfiguration = metadata.getCloudConfiguration();
 
         // Try to get vended credentials from loadTable response
         CloudConfiguration vendedCredentialsCloudConfiguration = CloudConfigurationFactory.
                 buildCloudConfigurationForVendedCredentials(icebergTable.getNativeTable().io().properties(),
                         icebergTable.getNativeTable().location());
         if (vendedCredentialsCloudConfiguration.getCloudType() != CloudType.DEFAULT) {
-            return mergeSseC(vendedCredentialsCloudConfiguration, catalogCloudConfiguration,
-                    metadata::getCatalogProperties);
+            return vendedCredentialsCloudConfiguration;
         }
 
         // Try to get credentials from catalog config (/v1/config response).
         // This is used as fallback when STS is unavailable (e.g., Apache Polaris without STS).
-        Map<String, String> catalogProperties = metadata.getCatalogProperties();
         CloudConfiguration catalogConfigCloudConfiguration = CloudConfigurationFactory.
-                buildCloudConfigurationForVendedCredentials(catalogProperties,
+                buildCloudConfigurationForVendedCredentials(connector.getMetadata().getCatalogProperties(),
                         icebergTable.getNativeTable().location());
         if (catalogConfigCloudConfiguration.getCloudType() != CloudType.DEFAULT) {
-            return mergeSseC(catalogConfigCloudConfiguration, catalogCloudConfiguration, () -> catalogProperties);
+            return catalogConfigCloudConfiguration;
         }
 
-        // Fall back to user-provided catalog credentials (already carries SSE-C).
-        Preconditions.checkState(catalogCloudConfiguration != null,
+        // Fall back to user-provided catalog credentials
+        CloudConfiguration cloudConfiguration = connector.getMetadata().getCloudConfiguration();
+        Preconditions.checkState(cloudConfiguration != null,
                 String.format("cloudConfiguration of catalog %s should not be null", catalogName));
-        return catalogCloudConfiguration;
+        return cloudConfiguration;
     }
 
-    // Merges SSE-C onto a vended-credentials configuration rebuilt without it: from the catalog's typed
-    // configuration (static-credentials catalogs), then the catalog properties (vended-credentials catalogs,
-    // whose typed configuration is CloudType.DEFAULT), normalized to aws.s3.sse.* first. No-op once set.
-    private static CloudConfiguration mergeSseC(CloudConfiguration vended, CloudConfiguration catalog,
-                                                Supplier<Map<String, String>> catalogPropertiesSupplier) {
-        if (!(vended instanceof AwsCloudConfiguration)) {
-            return vended;
-        }
-        AwsCloudConfiguration awsVended = (AwsCloudConfiguration) vended;
-        if (awsVended.isEnableSseC()) {
-            return awsVended;
-        }
-        if (catalog instanceof AwsCloudConfiguration) {
-            awsVended.copySseCFrom((AwsCloudConfiguration) catalog);
-        }
-        if (!awsVended.isEnableSseC()) {
-            Map<String, String> catalogProperties = catalogPropertiesSupplier.get();
-            if (catalogProperties != null) {
-                Map<String, String> normalized = new HashMap<>();
-                CloudConfigurationFactory.copySseCProperties(catalogProperties, normalized);
-                try {
-                    awsVended.applySseCFromProperties(normalized);
-                } catch (IllegalArgumentException e) {
-                    // This runs during planning on catalog/server-vended properties the user may not have set
-                    // directly; name the origin so the error is actionable.
-                    throw new IllegalArgumentException(
-                            "Invalid SSE-C configuration from the catalog or vended table properties: "
-                                    + e.getMessage(), e);
-                }
-            }
-        }
-        return awsVended;
-    }
-
-    // True when the properties request SSE-C: the StarRocks aws.s3.sse.type, or the Iceberg-native
-    // s3.sse.type = custom. The native spelling is accepted both plain (FileIO / server-vended properties) and
-    // with the iceberg.catalog. prefix a user passes at CREATE CATALOG, so the same predicate detects SSE-C on
-    // either the stored catalog properties (every catalog type) or a native table's FileIO properties. Used to
-    // reject writes even when the resolved configuration is CloudType.DEFAULT (a catalog with no static AWS
-    // credentials, e.g. REST or a Hive/Glue catalog on the BE default chain), whose typed config carries no SSE-C.
+    // True for aws.s3.sse.type = sse-c or s3.sse.type = custom. Native catalogs lower-case iceberg.catalog.* keys,
+    // so the native key is matched ignoring case, with or without that prefix.
     public static boolean catalogPropertiesRequestSseC(Map<String, String> catalogProperties) {
         if (catalogProperties == null) {
             return false;
         }
-        if (AwsSseCUtil.isSseCEnabled(catalogProperties)) {
-            return true;
-        }
-        return isNativeCustomSseType(catalogProperties.get(S3FileIOProperties.SSE_TYPE))
-                || isNativeCustomSseType(catalogProperties.get(
-                        IcebergCatalogProperties.ICEBERG_CUSTOM_PROPERTIES_PREFIX + S3FileIOProperties.SSE_TYPE));
+        return AwsSseCUtil.isSseCEnabled(catalogProperties) || catalogProperties.entrySet().stream().anyMatch(
+                entry -> (S3FileIOProperties.SSE_TYPE.equalsIgnoreCase(entry.getKey())
+                        || (IcebergCatalogProperties.ICEBERG_CUSTOM_PROPERTIES_PREFIX + S3FileIOProperties.SSE_TYPE)
+                                .equalsIgnoreCase(entry.getKey()))
+                        && CloudConfigurationFactory.isNativeCustomSseType(entry.getValue()));
     }
 
-    private static boolean isNativeCustomSseType(String sseType) {
-        return sseType != null && S3FileIOProperties.SSE_TYPE_CUSTOM.equalsIgnoreCase(sseType.trim());
-    }
-
-    // Like getVendedCloudConfiguration, but for Iceberg write sinks: writing to SSE-C encrypted S3 is not
-    // supported (BE output streams do not send the customer-key headers), so reject it.
+    // Like getVendedCloudConfiguration, but for write sinks: BE output streams do not send the SSE-C headers.
     public static CloudConfiguration getVendedCloudConfigurationForWrite(String catalogName, IcebergTable icebergTable) {
         CloudConfiguration cloudConfiguration = getVendedCloudConfiguration(catalogName, icebergTable);
-        boolean sseCEnabled = cloudConfiguration instanceof AwsCloudConfiguration
-                && ((AwsCloudConfiguration) cloudConfiguration).isEnableSseC();
-        if (!sseCEnabled) {
-            // The resolved config may be CloudType.DEFAULT (a catalog with no static AWS credentials: REST on the
-            // BE default chain, a Hive/Glue/Hadoop/JDBC catalog, or a table the server does not vend for), whose
-            // typed config carries no SSE-C. Fall back to the native table's FileIO properties, which carry the
-            // translated s3.sse.* for every catalog type (IcebergConnector.withIcebergSseProperties) and the REST
-            // server-merged config, so a non-REST SSE-C catalog does not silently write plaintext data files.
-            sseCEnabled = catalogPropertiesRequestSseC(icebergTable.getNativeTable().io().properties());
-        }
-        if (sseCEnabled) {
+        // The catalog's own properties count too: the resolved configuration is CloudType.DEFAULT without AWS
+        // credentials, and a REST server can remove or override SSE-C in a table's FileIO properties.
+        Catalog catalog = GlobalStateMgr.getCurrentState().getCatalogMgr().getCatalogByName(catalogName);
+        if ((cloudConfiguration instanceof AwsCloudConfiguration
+                && ((AwsCloudConfiguration) cloudConfiguration).isEnableSseC())
+                || catalogPropertiesRequestSseC(icebergTable.getNativeTable().io().properties())
+                || (catalog != null && catalogPropertiesRequestSseC(catalog.getConfig()))
+                || catalogPropertiesRequestSseC(GlobalStateMgr.getCurrentState().getConnectorMgr()
+                        .getConnector(catalogName).getMetadata().getCatalogProperties())) {
             throw new StarRocksConnectorException(
                     "Writing to Iceberg tables backed by SSE-C encrypted S3 (aws.s3.sse.type = sse-c) is not " +
                             "supported; the SSE-C settings apply to reads only.");

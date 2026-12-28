@@ -74,7 +74,6 @@ import com.starrocks.connector.metadata.MetadataTableType;
 import com.starrocks.connector.share.iceberg.SerializableTable;
 import com.starrocks.connector.statistics.StatisticsUtils;
 import com.starrocks.credential.CloudConfiguration;
-import com.starrocks.credential.aws.AwsCloudConfiguration;
 import com.starrocks.metric.ConnectorMetricsMgr;
 import com.starrocks.metric.MetricRepo;
 import com.starrocks.qe.ConnectContext;
@@ -414,8 +413,7 @@ public class IcebergMetadata implements ConnectorMetadata {
 
     @Override
     public ShowResultSet alterTable(ConnectContext context, AlterTableStmt stmt) throws StarRocksException {
-        // One guard covers every ALTER TABLE clause and every ALTER TABLE ... EXECUTE procedure, since they all
-        // route through IcebergAlterTableExecutor below.
+        // Covers every clause, including EXECUTE procedures.
         rejectMutationIfSseC("ALTER TABLE");
         String dbName = stmt.getDbName();
         String tableName = stmt.getTableName();
@@ -449,22 +447,11 @@ public class IcebergMetadata implements ConnectorMetadata {
         return resultSet;
     }
 
-    // SSE-C catalogs are read-only: every mutation is rejected. INSERT/DELETE through a sink are rejected in
-    // getVendedCloudConfigurationForWrite; every mutation that does not go through a sink is rejected here -
-    // CREATE/DROP DATABASE, CREATE/DROP/TRUNCATE TABLE, ALTER TABLE (all clauses and EXECUTE procedures),
-    // CREATE/ALTER VIEW, and the metadata DELETE - so the read-only policy is consistent across the catalog.
-    // (DROP TABLE is guarded at the actual-drop site, not here, so it still tolerates DROP VIEW, a missing
-    // table under IF EXISTS, and the unreadable-metadata cleanup.)
+    // SSE-C catalogs are read-only. Sinks are rejected in getVendedCloudConfigurationForWrite, other mutations here.
+    // getCatalogProperties() includes what a REST server sent in /v1/config.
     private void rejectMutationIfSseC(String operation) {
-        // A static-credentials catalog carries SSE-C on its typed configuration; a REST vended-credentials
-        // catalog's typed configuration is CloudType.DEFAULT, so also check the original catalog properties
-        // (which may spell SSE-C as aws.s3.sse.* or the Iceberg-native s3.sse.type = custom).
-        CloudConfiguration cloudConfiguration = getCloudConfiguration();
-        boolean sseCEnabled = (cloudConfiguration instanceof AwsCloudConfiguration
-                && ((AwsCloudConfiguration) cloudConfiguration).isEnableSseC())
-                || (catalogProperties != null
-                        && IcebergUtil.catalogPropertiesRequestSseC(catalogProperties.getProperties()));
-        if (sseCEnabled) {
+        if ((catalogProperties != null && IcebergUtil.catalogPropertiesRequestSseC(catalogProperties.getProperties()))
+                || IcebergUtil.catalogPropertiesRequestSseC(getCatalogProperties())) {
             throw new StarRocksConnectorException(
                     "%s is not supported on SSE-C encrypted Iceberg tables; SSE-C applies to reads only.", operation);
         }
@@ -815,9 +802,7 @@ public class IcebergMetadata implements ConnectorMetadata {
             return;
         }
 
-        // Reject only an actual DROP TABLE of a live table. Placed here, after the view dispatch, the missing-
-        // metadata recovery and the not-found short-circuit above, so it does not block DROP VIEW,
-        // DROP TABLE IF EXISTS on a missing table, or the catalog-entry cleanup for an unreadable table.
+        // Checked here so that DROP VIEW, IF EXISTS on a missing table and the missing-metadata cleanup still work.
         rejectMutationIfSseC("DROP TABLE");
         icebergCatalog.dropTable(context, stmt.getDbName(), stmt.getTableName(), stmt.isForceDrop());
         tables.remove(TableIdentifier.of(stmt.getDbName(), stmt.getTableName()));
@@ -3205,6 +3190,7 @@ public class IcebergMetadata implements ConnectorMetadata {
         if (procedure == null) {
             throw new StarRocksConnectorException("No such iceberg procedure: %s", procedureName);
         }
+        rejectMutationIfSseC("CALL " + procedure.getDatabaseName() + "." + procedure.getProcedureName());
         return procedure;
     }
 

@@ -122,8 +122,7 @@ public class StorageVolume implements Writable, GsonPostProcessable {
         this.comment = comment;
         this.enabled = enabled;
         this.params = new HashMap<>(params);
-        // Reject SSE-C before building the cloud configuration so the user gets the clear
-        // "not supported on storage volumes" message rather than a key-validation error.
+        // Checked first, so the user gets this error rather than a key-validation one.
         rejectSseCForStorageVolume(params);
         Map<String, String> configurationParams = new HashMap<>(params);
         preprocessAuthenticationIfNeeded(configurationParams);
@@ -148,14 +147,10 @@ public class StorageVolume implements Writable, GsonPostProcessable {
         validateStorageVolumeConstraints();
     }
 
-    // SSE-C is a per-object read-path feature meant for external catalogs. A storage volume would parse the
-    // key through the shared credential factory but never apply it (StarRocks would write its own data
-    // unencrypted), so reject any SSE-C configuration explicitly instead of silently accepting a no-op key.
+    // SSE-C applies to reads only: a storage volume would accept the key and still write its data unencrypted.
     private static final String SSE_C_NOT_ON_STORAGE_VOLUME =
             "SSE-C ('aws.s3.sse.*') is only supported on external catalogs, not on storage volumes.";
 
-    // True when the params carry any SSE-C configuration: a non-none/non-empty type, or an orphan customer
-    // key/MD5. Shared by the CREATE and ALTER paths so both reject exactly the same configurations.
     private static boolean hasSseCConfig(Map<String, String> params) {
         String type = params.get(CloudConfigurationConstants.AWS_S3_SSE_TYPE);
         boolean typeSet = type != null && !type.trim().isEmpty()
@@ -173,9 +168,6 @@ public class StorageVolume implements Writable, GsonPostProcessable {
     }
 
     private void validateStorageVolumeConstraints() throws DdlException {
-        // SSE-C is rejected early in the primary constructor (before building the cloud configuration) and in
-        // the ALTER path (setCloudConfiguration); the copy constructor's params come from an already-validated
-        // volume, so no SSE-C check is repeated here.
         if (svt == StorageVolumeType.S3) {
             boolean enablePartitionedPrefix = Boolean.parseBoolean(
                     params.getOrDefault(CloudConfigurationConstants.AWS_S3_ENABLE_PARTITIONED_PREFIX, "false"));
@@ -196,8 +188,6 @@ public class StorageVolume implements Writable, GsonPostProcessable {
     public void setCloudConfiguration(Map<String, String> params) {
         Map<String, String> newParams = new HashMap<>(this.params);
         newParams.putAll(params);
-        // ALTER path: validateStorageVolumeConstraints() is not invoked here, so guard SSE-C directly, with the
-        // same predicate as the CREATE path.
         if (hasSseCConfig(newParams)) {
             throw new SemanticException(SSE_C_NOT_ON_STORAGE_VOLUME);
         }
@@ -309,8 +299,7 @@ public class StorageVolume implements Writable, GsonPostProcessable {
     public static void addMaskForCredential(Map<String, String> params) {
         params.computeIfPresent(CloudConfigurationConstants.AWS_S3_ACCESS_KEY, (key, value) -> CredentialMask.LONG);
         params.computeIfPresent(CloudConfigurationConstants.AWS_S3_SECRET_KEY, (key, value) -> CredentialMask.LONG);
-        // SSE-C is rejected on storage volumes (see hasSseCConfig), but mask the key defensively: the AST
-        // formatters call this directly while printing statements that have not yet passed that validation.
+        // Statements are printed before SSE-C is rejected, so mask the key too.
         params.computeIfPresent(CloudConfigurationConstants.AWS_S3_SSE_KEY, (key, value) -> CredentialMask.LONG);
         params.computeIfPresent(CloudConfigurationConstants.AZURE_BLOB_SHARED_KEY, (key, value) -> CredentialMask.LONG);
         params.computeIfPresent(CloudConfigurationConstants.AZURE_BLOB_SAS_TOKEN, (key, value) -> CredentialMask.LONG);

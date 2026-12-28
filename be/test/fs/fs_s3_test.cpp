@@ -16,6 +16,7 @@
 
 #include <aws/core/Aws.h>
 #include <aws/s3/S3Client.h>
+#include <aws/s3/model/GetObjectRequest.h>
 #include <aws/s3/model/HeadObjectRequest.h>
 #include <fmt/format.h>
 #include <gtest/gtest.h>
@@ -27,6 +28,7 @@
 #include "fs/credential/cloud_configuration_factory.h"
 #include "fs/fs_s3.h"
 #include "gutil/strings/join.h"
+#include "io/s3_input_stream.h"
 #include "testutil/assert.h"
 #include "testutil/scoped_updater.h"
 #include "util/uid_util.h"
@@ -816,11 +818,47 @@ TEST_F(S3FileSystemTest, test_write_with_direct_write_and_content_type) {
     EXPECT_OK(fs->delete_file(uri));
 }
 
-// Network-free: every S3 write/create entry point must reject SSE-C before any S3 request, because the output
-// streams never send the SSE-C customer-key headers (SSE-C applies to reads only). The rejection happens
-// before any client is created, so no bucket or endpoint is required. The suite name deliberately avoids
-// "S3" so it is not dropped by the WITH_AWS=OFF "*S3*" gtest filter.
-TEST(FsSseCWriteGuardTest, writes_rejected_for_sse_c) {
+// The suite name avoids "S3": the default gtest filter excludes *S3*.
+class FsSseCTest : public testing::Test {
+public:
+    // The SDK stays up until the process exits: S3URI needs its allocator, so later tests would abort without it.
+    struct AwsSdk {
+        AwsSdk() { Aws::InitAPI(options); }
+        ~AwsSdk() { Aws::ShutdownAPI(options); }
+        Aws::SDKOptions options;
+    };
+    static void SetUpTestSuite() { static AwsSdk sdk; }
+    static void TearDownTestSuite() { close_s3_clients(); }
+
+    static TCloudConfiguration make_config(std::map<std::string, std::string> properties) {
+        properties.insert({{AWS_S3_ACCESS_KEY, "access-key"},
+                           {AWS_S3_SECRET_KEY, "secret-key"},
+                           {AWS_S3_REGION, "us-east-1"},
+                           {AWS_S3_ENDPOINT, "https://127.0.0.1:1"}});
+        TCloudConfiguration cloud_configuration;
+        cloud_configuration.__set_cloud_type(TCloudType::AWS);
+        cloud_configuration.__set_cloud_properties(properties);
+        return cloud_configuration;
+    }
+
+    template <typename Request>
+    static void expect_sse_c_headers(const io::S3InputStream& stream) {
+        Request request;
+        stream.apply_sse_customer_key(request);
+        EXPECT_EQ("AES256", request.GetSSECustomerAlgorithm());
+        EXPECT_EQ("base64-key", request.GetSSECustomerKey());
+        EXPECT_EQ("base64-md5", request.GetSSECustomerKeyMD5());
+    }
+
+    static void expect_sse_c_stream(const std::shared_ptr<io::InputStream>& stream) {
+        auto s3_stream = std::dynamic_pointer_cast<io::S3InputStream>(stream);
+        ASSERT_NE(nullptr, s3_stream);
+        expect_sse_c_headers<Aws::S3::Model::GetObjectRequest>(*s3_stream);
+        expect_sse_c_headers<Aws::S3::Model::HeadObjectRequest>(*s3_stream);
+    }
+};
+
+TEST_F(FsSseCTest, writes_rejected_for_sse_c) {
     auto make_config = [](const std::map<std::string, std::string>& properties) {
         TCloudConfiguration cloud_configuration;
         cloud_configuration.__set_cloud_type(TCloudType::AWS);
@@ -828,7 +866,6 @@ TEST(FsSseCWriteGuardTest, writes_rejected_for_sse_c) {
         return cloud_configuration;
     };
 
-    // type=sse-c with a key: writes, renames and directory creation are all rejected.
     {
         auto config = make_config({{AWS_S3_SSE_TYPE, "sse-c"}, {AWS_S3_SSE_KEY, "base64-key"}});
         FSOptions options(&config);
@@ -841,15 +878,17 @@ TEST(FsSseCWriteGuardTest, writes_rejected_for_sse_c) {
         ASSERT_TRUE(fs->create_dir("s3://bucket/dir").is_not_supported());
     }
 
-    // type=sse-c but NO key: still rejected, so an incomplete config cannot slip a plaintext write through.
-    {
-        auto config = make_config({{AWS_S3_SSE_TYPE, "sse-c"}});
+    // A missing or empty key must not let a plaintext write through.
+    for (const auto& properties : std::vector<std::map<std::string, std::string>>{
+                 {{AWS_S3_SSE_TYPE, "sse-c"}}, {{AWS_S3_SSE_TYPE, "sse-c"}, {AWS_S3_SSE_KEY, ""}}}) {
+        auto config = make_config(properties);
         FSOptions options(&config);
         auto fs = new_fs_s3(options);
         ASSERT_TRUE(fs->new_writable_file("s3://bucket/sse-c-write.dat").status().is_not_supported());
+        ASSERT_TRUE(fs->rename_file("s3://bucket/a", "s3://bucket/b").is_not_supported());
+        ASSERT_TRUE(fs->create_dir("s3://bucket/dir").is_not_supported());
     }
 
-    // type is trimmed and matched case-insensitively.
     {
         auto config = make_config({{AWS_S3_SSE_TYPE, " SSE-C "}, {AWS_S3_SSE_KEY, "base64-key"}});
         FSOptions options(&config);
@@ -858,7 +897,7 @@ TEST(FsSseCWriteGuardTest, writes_rejected_for_sse_c) {
     }
 
     // Negative cases are checked against the parser directly: calling new_writable_file here would reach
-    // new_s3client without credentials/SDK init and abort (DCHECK(false) "Unreachable!") under ASAN.
+    // new_s3client without credentials and abort (DCHECK(false) "Unreachable!") under ASAN.
     {
         auto none = make_config({{AWS_S3_SSE_TYPE, "none"}});
         FSOptions none_options(&none);
@@ -868,7 +907,6 @@ TEST(FsSseCWriteGuardTest, writes_rejected_for_sse_c) {
         FSOptions empty_options(&empty);
         ASSERT_FALSE(sse_c_requested_in_options(empty_options));
 
-        // A non-AWS cloud type with a stray sse.type property must not be treated as SSE-C.
         TCloudConfiguration non_aws;
         non_aws.__set_cloud_type(TCloudType::AZURE);
         non_aws.__set_cloud_properties({{AWS_S3_SSE_TYPE, "sse-c"}});
@@ -876,7 +914,6 @@ TEST(FsSseCWriteGuardTest, writes_rejected_for_sse_c) {
         ASSERT_FALSE(sse_c_requested_in_options(non_aws_options));
     }
 
-    // Broker load / FILES() carry the cloud configuration inside THdfsProperties.
     {
         THdfsProperties hdfs_properties;
         hdfs_properties.__set_cloud_configuration(
@@ -889,6 +926,50 @@ TEST(FsSseCWriteGuardTest, writes_rejected_for_sse_c) {
         auto fs = new_fs_s3(options);
         ASSERT_TRUE(fs->new_writable_file("s3://bucket/sse-c-write.dat").status().is_not_supported());
     }
+}
+
+// Opening a file and building requests from its stream sends nothing to S3.
+TEST_F(FsSseCTest, read_streams_send_customer_key) {
+    auto config = make_config(
+            {{AWS_S3_SSE_TYPE, "sse-c"}, {AWS_S3_SSE_KEY, "base64-key"}, {AWS_S3_SSE_KEY_MD5, "base64-md5"}});
+    FSOptions options(&config);
+    auto fs = new_fs_s3(options);
+
+    {
+        SCOPED_TRACE("new_random_access_file(path)");
+        ASSIGN_OR_ABORT(auto file, fs->new_random_access_file("s3://bucket/object"));
+        expect_sse_c_stream(file->stream());
+    }
+    {
+        SCOPED_TRACE("new_random_access_file(FileInfo)");
+        FileInfo file_info;
+        file_info.path = "s3://bucket/object";
+        ASSIGN_OR_ABORT(auto file, fs->new_random_access_file(file_info));
+        expect_sse_c_stream(file->stream());
+    }
+    {
+        SCOPED_TRACE("new_sequential_file(path)");
+        ASSIGN_OR_ABORT(auto file, fs->new_sequential_file("s3://bucket/object"));
+        expect_sse_c_stream(file->stream());
+    }
+}
+
+TEST_F(FsSseCTest, no_customer_key_without_sse_c) {
+    auto config = make_config({});
+    FSOptions options(&config);
+    auto fs = new_fs_s3(options);
+
+    ASSIGN_OR_ABORT(auto file, fs->new_random_access_file("s3://bucket/object"));
+    auto stream = std::dynamic_pointer_cast<io::S3InputStream>(file->stream());
+    ASSERT_NE(nullptr, stream);
+
+    Aws::S3::Model::GetObjectRequest get_request;
+    stream->apply_sse_customer_key(get_request);
+    EXPECT_FALSE(get_request.SSECustomerKeyHasBeenSet());
+
+    Aws::S3::Model::HeadObjectRequest head_request;
+    stream->apply_sse_customer_key(head_request);
+    EXPECT_FALSE(head_request.SSECustomerKeyHasBeenSet());
 }
 
 } // namespace starrocks

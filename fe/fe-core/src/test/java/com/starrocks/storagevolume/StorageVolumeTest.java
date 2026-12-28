@@ -66,6 +66,7 @@ import static com.starrocks.connector.share.credential.CloudConfigurationConstan
 import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_REGION;
 import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_SECRET_KEY;
 import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_SSE_KEY;
+import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5;
 import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_SSE_TYPE;
 import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_USE_AWS_SDK_DEFAULT_BEHAVIOR;
 import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_USE_INSTANCE_PROFILE;
@@ -150,6 +151,34 @@ public class StorageVolumeTest {
         Map<String, String> alterParams = new HashMap<>();
         alterParams.put(AWS_S3_SSE_TYPE, "sse-c");
         Assertions.assertThrows(SemanticException.class, () -> sv.setCloudConfiguration(alterParams));
+    }
+
+    @Test
+    public void testSseCParamsOnCreateAndAlter() throws DdlException {
+        Map<String, String> storageParams = new HashMap<>();
+        storageParams.put(AWS_S3_REGION, "region");
+        storageParams.put(AWS_S3_ENDPOINT, "endpoint");
+        storageParams.put(AWS_S3_ACCESS_KEY, "access_key");
+        storageParams.put(AWS_S3_SECRET_KEY, "secret_key");
+        StorageVolume sv = new StorageVolume("1", "test", "s3", Arrays.asList("s3://abc"), storageParams, true, "");
+
+        for (Map<String, String> sseParams : Arrays.asList(
+                Map.of(AWS_S3_SSE_TYPE, "sse-kms"),
+                Map.of(AWS_S3_SSE_KEY, "key"),
+                Map.of(AWS_S3_SSE_KEY_MD5, "md5"),
+                Map.of(AWS_S3_SSE_TYPE, "none", AWS_S3_SSE_KEY, "key"))) {
+            Map<String, String> params = new HashMap<>(storageParams);
+            params.putAll(sseParams);
+            Assertions.assertThrows(DdlException.class, () ->
+                    new StorageVolume("1", "test", "s3", Arrays.asList("s3://abc"), params, true, ""), sseParams.toString());
+            Assertions.assertThrows(SemanticException.class, () -> sv.setCloudConfiguration(sseParams), sseParams.toString());
+        }
+
+        Map<String, String> none = Map.of(AWS_S3_SSE_TYPE, "none");
+        sv.setCloudConfiguration(none);
+        storageParams.putAll(none);
+        Assertions.assertDoesNotThrow(() ->
+                new StorageVolume("1", "test", "s3", Arrays.asList("s3://abc"), storageParams, true, ""));
     }
 
     @Test
@@ -858,7 +887,9 @@ public class StorageVolumeTest {
         storageParams.put(AZURE_BLOB_SHARED_KEY, "sharedKey");
         storageParams.put(AZURE_ADLS2_SAS_TOKEN, "sasToken");
         storageParams.put(AZURE_ADLS2_SHARED_KEY, "sharedKey");
+        storageParams.put(AWS_S3_SSE_KEY, "sseKey");
         Deencapsulation.invoke(StorageVolume.class, "addMaskForCredential", storageParams);
+        Assertions.assertEquals(CredentialMask.LONG, storageParams.get(AWS_S3_SSE_KEY));
         Assertions.assertEquals(CredentialMask.LONG, storageParams.get(AWS_S3_ACCESS_KEY));
         Assertions.assertEquals(CredentialMask.LONG, storageParams.get(AWS_S3_SECRET_KEY));
         Assertions.assertEquals(CredentialMask.LONG, storageParams.get(AZURE_BLOB_SAS_TOKEN));

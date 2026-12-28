@@ -547,24 +547,28 @@ If you choose AWS S3 as storage for your Iceberg cluster, take one of the follow
 ###### aws.s3.sse.type
 
 - Required: No
-- Description: The S3 Server-Side Encryption type used by the objects of the Iceberg table. Valid values: `none` (default) and `sse-c` (Server-Side Encryption with Customer-provided keys). Set this to `sse-c` to read tables whose data and metadata files are encrypted with SSE-C. SSE-C applies to read operations only: an SSE-C catalog is read-only, so every data write and DDL mutation — INSERT, DELETE, TRUNCATE, CREATE/DROP TABLE, ALTER TABLE (including `ALTER TABLE ... EXECUTE` procedures), CREATE/ALTER VIEW, and CREATE/DROP DATABASE — is rejected. SSE-C requires a TLS connection, so `aws.s3.enable_ssl` must be `true` (the default) and `aws.s3.endpoint` must not use a plaintext `http://` scheme. SSE-C is configured per external catalog and is not supported on storage volumes. Available in this distribution's v4.1.7 build; it is not part of upstream StarRocks.
+- Description: The S3 Server-Side Encryption type used by the objects of the Iceberg table. Valid values: `none` (default) and `sse-c` (Server-Side Encryption with Customer-provided keys). Set this to `sse-c` to read tables whose data and metadata files are encrypted with SSE-C. SSE-C applies to read operations only, so an SSE-C catalog is read-only. The following are rejected: INSERT, CTAS, DELETE, TRUNCATE TABLE, CREATE TABLE, DROP TABLE, ALTER TABLE (including `ALTER TABLE ... EXECUTE` procedures), CREATE VIEW, ALTER VIEW, CREATE DATABASE, DROP DATABASE, and `CALL <catalog>.system.register_table`. DROP VIEW still works, as does DROP TABLE for a table whose metadata file is missing (it only removes the catalog entry). SSE-C requires a TLS connection, so `aws.s3.enable_ssl` must be `true` (the default) and `aws.s3.endpoint` must not use a plaintext `http://` scheme, also when it is set as `iceberg.catalog.aws.s3.endpoint`. SSE-C is configured per external catalog and is not supported on storage volumes. Available in this distribution's v4.1.7 build; it is not part of upstream StarRocks.
 
 ###### aws.s3.sse.customer_key
 
 - Required: No
-- Description: The base64-encoded 256-bit AES key used to encrypt the objects. Required when `aws.s3.sse.type` is `sse-c`. The same key must have been used to write the objects, otherwise the read fails. This value is masked in `SHOW CREATE CATALOG`.
+- Description: The base64-encoded 256-bit AES key used to encrypt the objects. Required when `aws.s3.sse.type` is `sse-c`. The same key must have been used to write the objects; otherwise S3 rejects the request. This value is masked in `SHOW CREATE CATALOG`.
 
 ###### aws.s3.sse.customer_key_md5
 
 - Required: No
-- Description: The base64-encoded MD5 digest of the raw (base64-decoded) customer key, as required by S3. Optional; StarRocks computes it from `aws.s3.sse.customer_key` when omitted. A supplied value that does not match the key fails catalog creation.
+- Description: The base64-encoded MD5 digest of the raw (base64-decoded) customer key, as required by S3. Optional; StarRocks computes it from `aws.s3.sse.customer_key` when omitted. A supplied value that does not match the key fails catalog creation. If you set it explicitly, an `ALTER CATALOG` that changes the key must also set this parameter to the MD5 of the new key, or to `''`.
 
 :::note
 
+- The BE receives the customer key only together with an AWS credential configuration. An SSE-C catalog therefore needs either vended S3 credentials from the REST catalog, or an explicit `aws.s3` authentication method in the catalog, for example `aws.s3.use_aws_sdk_default_behavior = true` for the default AWS credential chain. Without one, metadata can be read but data reads fail.
 - `aws.s3.sse.*` is parsed by the generic AWS credential loader, so SSE-C also takes effect for other S3-backed catalogs (Hive, Hudi, Delta Lake) and for `FILES()` and broker load that read the same objects. For those, reads work but writes fail in the BE with no FE pre-check.
 - SSE-C is applied by the native S3 reader. The `libhdfs` fallback (`fallback_to_hadoop_fs_list` including `s3://` or `s3a://`) does not send the SSE-C headers, so reads routed through it fail.
-- Decrypted content may be cached on the local node: the BE local DataCache holds decrypted data-file blocks, and the FE `IcebergCachingFileIO` holds decrypted Iceberg metadata files (a JVM-wide memory cache plus an optional disk cache). These caches are keyed by file path, so a cache hit skips S3's per-request customer-key check — a second catalog, or the same catalog after an `ALTER CATALOG` to a different key, can read cached decrypted content. The caches are global, not per-catalog; the available switches are BE `datacache_enable` / session `enable_scan_datacache` (data) and FE `enable_iceberg_metadata_disk_cache` (metadata disk cache).
-- Do not enable AWS SDK trace/debug logging (`aws_sdk_logging_trace_enabled`) on BE/CN nodes that read SSE-C catalogs: the SDK logs request headers, which include the customer key.
+- Decrypted content can be cached, including on local disk, and no cache key contains the customer key. A cache hit therefore skips S3's key check: another catalog, or the same catalog after an `ALTER CATALOG` to a different key, can read cached decrypted content. The caches are global, not per-catalog:
+  - Data Cache blocks on BE, including blocks read from peer nodes: controlled by the session variable `enable_scan_datacache` and the BE configuration item `datacache_enable`.
+  - Parquet footer cache and Page Cache on BE: controlled by the session variables `enable_file_metacache` and `enable_file_pagecache`, both `true` by default and independent of `enable_scan_datacache`. Setting `datacache_enable` to `false` also turns them off.
+  - Iceberg metadata file cache on FE: off by default, because `iceberg_metadata_cache_max_entry_size` is `0` (`iceberg_metadata_memory_cache_capacity` is also `0`, and `enable_iceberg_metadata_disk_cache` is `false`). FE reads these parameters only once, so a change requires an FE restart.
+- Do not enable AWS SDK trace/debug logging (`aws_sdk_logging_trace_enabled`) on BE/CN nodes that read SSE-C catalogs: the SDK logs request headers, which include the customer key. The same happens on FE when `sys_log_level` is `DEBUG`, so do not use that level with SSE-C catalogs.
 
 :::
 
@@ -1484,7 +1488,7 @@ From v3.3.3 onwards, StarRocks supports the [periodic metadata refresh strategy]
 ##### iceberg_metadata_memory_cache_capacity
 
 - Unit: Bytes
-- Default value: `536870912`, equivalent to 512 MB
+- Default value: `0`, which disables the memory cache
 - Description: The maximum size of cached metadata allowed in memory.
 
 ##### iceberg_metadata_memory_cache_expiration_seconds
@@ -1502,7 +1506,7 @@ From v3.3.3 onwards, StarRocks supports the [periodic metadata refresh strategy]
 ##### iceberg_metadata_cache_max_entry_size
 
 - Unit: Bytes
-- Default value: `8388608`, equivalent to 8 MB
+- Default value: `0`, which disables metadata file caching
 - Description: The maximum size of a file that can be cached. Files whose size exceeds the value of this parameter cannot be cached. If a query requests these files, StarRocks retrieves them from the remote storage.
 
 ##### enable_background_refresh_connector_metadata

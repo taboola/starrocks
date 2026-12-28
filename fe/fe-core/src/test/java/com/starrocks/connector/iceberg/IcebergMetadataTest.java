@@ -23,6 +23,7 @@ import com.starrocks.catalog.Column;
 import com.starrocks.catalog.Database;
 import com.starrocks.catalog.IcebergPartitionKey;
 import com.starrocks.catalog.IcebergTable;
+import com.starrocks.catalog.IcebergView;
 import com.starrocks.catalog.PartitionKey;
 import com.starrocks.catalog.Table;
 import com.starrocks.catalog.TableName;
@@ -42,6 +43,7 @@ import com.starrocks.connector.ConnectorMetadataRequestContext;
 import com.starrocks.connector.ConnectorProperties;
 import com.starrocks.connector.ConnectorTableVersion;
 import com.starrocks.connector.ConnectorType;
+import com.starrocks.connector.DatabaseTableName;
 import com.starrocks.connector.GetRemoteFilesParams;
 import com.starrocks.connector.HdfsEnvironment;
 import com.starrocks.connector.PartitionInfo;
@@ -54,10 +56,12 @@ import com.starrocks.connector.SerializedMetaSpec;
 import com.starrocks.connector.exception.StarRocksConnectorException;
 import com.starrocks.connector.iceberg.hive.IcebergHiveCatalog;
 import com.starrocks.connector.iceberg.procedure.IcebergProcedureRegistry;
+import com.starrocks.connector.iceberg.procedure.RegisterTableProcedure;
 import com.starrocks.connector.iceberg.procedure.RemoveOrphanFilesProcedure;
 import com.starrocks.connector.metadata.MetadataCollectJob;
 import com.starrocks.connector.metadata.MetadataTableType;
 import com.starrocks.connector.metadata.iceberg.IcebergMetadataCollectJob;
+import com.starrocks.credential.CloudConfigurationFactory;
 import com.starrocks.ha.FrontendNodeType;
 import com.starrocks.metric.Metric;
 import com.starrocks.metric.MetricLabel;
@@ -192,9 +196,11 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -271,8 +277,6 @@ public class IcebergMetadataTest extends TableTestBase {
 
     @Test
     public void testTruncateAndMetadataDeleteRejectedForSseC() {
-        // SSE-C is read-only; the metadata-only TRUNCATE and DELETE paths (which bypass the sinks) must reject
-        // it. The catalog here has no static AWS credentials, so SSE-C is detected from the catalog properties.
         Map<String, String> config = new HashMap<>(DEFAULT_CONFIG);
         config.put("aws.s3.sse.type", "sse-c");
         IcebergCatalogProperties sseCProperties = new IcebergCatalogProperties(config);
@@ -286,7 +290,6 @@ public class IcebergMetadataTest extends TableTestBase {
         Assertions.assertThrows(StarRocksConnectorException.class,
                 () -> metadata.executeMetadataDelete(null, null, connectContext));
 
-        // The guard also fires for the Iceberg-native / server-vended s3.sse.type = custom spelling.
         Map<String, String> nativeConfig = new HashMap<>(DEFAULT_CONFIG);
         nativeConfig.put("s3.sse.type", "custom");
         IcebergMetadata nativeMetadata = new IcebergMetadata(CATALOG_NAME, HDFS_ENVIRONMENT,
@@ -312,19 +315,17 @@ public class IcebergMetadataTest extends TableTestBase {
         Map<String, String> nativeUpper = new HashMap<>();
         nativeUpper.put("s3.sse.type", "CUSTOM");
         Assertions.assertTrue(IcebergUtil.catalogPropertiesRequestSseC(nativeUpper));
-        // The native type is also accepted with the iceberg.catalog. prefix a user passes at CREATE CATALOG, so
-        // the stored catalog properties detect it for every catalog type (not only the REST server-merged map).
-        Map<String, String> nativePrefixed = new HashMap<>();
-        nativePrefixed.put("iceberg.catalog.s3.sse.type", "custom");
-        Assertions.assertTrue(IcebergUtil.catalogPropertiesRequestSseC(nativePrefixed));
+        Assertions.assertTrue(IcebergUtil.catalogPropertiesRequestSseC(Map.of("iceberg.catalog.s3.sse.type", "custom")));
+        // Native catalogs lower-case iceberg.catalog.* keys, so any spelling of them turns SSE-C on.
+        Assertions.assertTrue(IcebergUtil.catalogPropertiesRequestSseC(Map.of("iceberg.catalog.S3.SSE.TYPE", "custom")));
+        Assertions.assertTrue(IcebergUtil.catalogPropertiesRequestSseC(Map.of("Iceberg.Catalog.s3.sse.type", "custom")));
+        Assertions.assertTrue(IcebergUtil.catalogPropertiesRequestSseC(Map.of("S3.Sse.Type", "custom")));
+        Assertions.assertFalse(IcebergUtil.catalogPropertiesRequestSseC(Map.of("iceberg.catalog.S3.SSE.TYPE", "kms")));
     }
 
     @Test
     public void testSseCReadOnlyGuardCoversViewsAlterAndDatabases() {
-        // SSE-C catalogs are read-only: ALTER TABLE, CREATE/ALTER VIEW and CREATE/DROP DATABASE must all be
-        // rejected too, not only CREATE/DROP/TRUNCATE TABLE and metadata DELETE. The catalog has no static AWS
-        // credentials, so SSE-C is detected from the catalog properties. Each guard runs before the statement is
-        // dereferenced, so a null statement surfaces the rejection rather than a NullPointerException.
+        // Each guard runs before the statement is dereferenced.
         Map<String, String> config = new HashMap<>(DEFAULT_CONFIG);
         config.put("aws.s3.sse.type", "sse-c");
         IcebergMetadata metadata = new IcebergMetadata(CATALOG_NAME, HDFS_ENVIRONMENT,
@@ -343,9 +344,6 @@ public class IcebergMetadataTest extends TableTestBase {
 
     @Test
     public void testSseCDropTableGuardRejectsLiveTableButNotMissingTable() {
-        // The DROP TABLE guard sits below the view dispatch and the missing-table handling, so it still rejects a
-        // real DROP TABLE but no longer blocks DROP VIEW, DROP TABLE IF EXISTS on a missing table, or the
-        // unreadable-metadata cleanup (all of which short-circuit before the guard).
         Map<String, String> config = new HashMap<>(DEFAULT_CONFIG);
         config.put("aws.s3.sse.type", "sse-c");
         IcebergMetadata metadata = new IcebergMetadata(CATALOG_NAME, HDFS_ENVIRONMENT,
@@ -355,7 +353,6 @@ public class IcebergMetadataTest extends TableTestBase {
                 new TableRef(QualifiedName.of(Lists.newArrayList(CATALOG_NAME, "iceberg_db", "table1")), null,
                         NodePosition.ZERO), true);
 
-        // A real, live table: the guard still rejects DROP TABLE.
         new MockUp<IcebergMetadata>() {
             @Mock
             Table getTable(ConnectContext context, String dbName, String tblName) {
@@ -365,7 +362,6 @@ public class IcebergMetadataTest extends TableTestBase {
         };
         Assertions.assertThrows(StarRocksConnectorException.class, () -> metadata.dropTable(connectContext, dropStmt));
 
-        // A missing table (DROP TABLE IF EXISTS): dropTable returns early, before the guard, so it is not rejected.
         new MockUp<IcebergMetadata>() {
             @Mock
             Table getTable(ConnectContext context, String dbName, String tblName) {
@@ -373,6 +369,118 @@ public class IcebergMetadataTest extends TableTestBase {
             }
         };
         Assertions.assertDoesNotThrow(() -> metadata.dropTable(connectContext, dropStmt));
+    }
+
+    @Test
+    public void testSseCGuardReadsCatalogPropertiesFromServer() {
+        IcebergHiveCatalog catalog = new IcebergHiveCatalog(CATALOG_NAME, new Configuration(), DEFAULT_CONFIG) {
+            @Override
+            public Map<String, String> getCatalogProperties() {
+                return Map.of("s3.sse.type", "custom");
+            }
+        };
+        IcebergMetadata metadata = new IcebergMetadata(CATALOG_NAME, HDFS_ENVIRONMENT, catalog,
+                Executors.newSingleThreadExecutor(), DEFAULT_CATALOG_PROPERTIES);
+
+        StarRocksConnectorException error = Assertions.assertThrows(StarRocksConnectorException.class,
+                () -> metadata.truncateTable(null, connectContext));
+        Assertions.assertTrue(error.getMessage().contains("SSE-C"));
+    }
+
+    @Test
+    public void testSseCGuardWithStaticCredentials() {
+        Map<String, String> config = sseCConfig();
+        config.put("aws.s3.access_key", "ak");
+        config.put("aws.s3.secret_key", "sk");
+        IcebergMetadata metadata = new IcebergMetadata(CATALOG_NAME,
+                new HdfsEnvironment(CloudConfigurationFactory.buildCloudConfigurationForStorage(config)),
+                new IcebergHiveCatalog(CATALOG_NAME, new Configuration(), DEFAULT_CONFIG),
+                Executors.newSingleThreadExecutor(), new IcebergCatalogProperties(config));
+
+        StarRocksConnectorException error = Assertions.assertThrows(StarRocksConnectorException.class,
+                () -> metadata.truncateTable(null, connectContext));
+        Assertions.assertTrue(error.getMessage().contains("SSE-C"));
+    }
+
+    @Test
+    public void testSseCAllowsDropView() {
+        IcebergHiveCatalog catalog = new IcebergHiveCatalog(CATALOG_NAME, new Configuration(), DEFAULT_CONFIG);
+        IcebergMetadata metadata = new IcebergMetadata(CATALOG_NAME, HDFS_ENVIRONMENT, catalog,
+                Executors.newSingleThreadExecutor(), new IcebergCatalogProperties(sseCConfig()));
+        new MockUp<IcebergMetadata>() {
+            @Mock
+            Table getTable(ConnectContext context, String dbName, String tblName) {
+                return new IcebergView(1, CATALOG_NAME, "iceberg_db", "view1", Lists.newArrayList(), "select 1",
+                        CATALOG_NAME, "iceberg_db", "", Maps.newHashMap());
+            }
+        };
+        new Expectations(catalog) {
+            {
+                catalog.dropView(connectContext, "iceberg_db", "view1");
+                result = true;
+                times = 1;
+            }
+        };
+
+        metadata.dropTable(connectContext, new DropTableStmt(false,
+                new TableRef(QualifiedName.of(Lists.newArrayList(CATALOG_NAME, "iceberg_db", "view1")), null,
+                        NodePosition.ZERO), false));
+    }
+
+    @Test
+    public void testSseCAllowsDropTableWithMissingMetadataFile() {
+        IcebergHiveCatalog catalog = new IcebergHiveCatalog(CATALOG_NAME, new Configuration(), DEFAULT_CONFIG);
+        IcebergMetadata metadata = new IcebergMetadata(CATALOG_NAME, HDFS_ENVIRONMENT, catalog,
+                Executors.newSingleThreadExecutor(), new IcebergCatalogProperties(sseCConfig()));
+        new Expectations(catalog) {
+            {
+                catalog.getTable((ConnectContext) any, "iceberg_db", "table1");
+                result = new NotFoundException("File does not exist: s3://bucket/db/table1/metadata/00000-abc.metadata.json");
+                minTimes = 1;
+
+                catalog.dropTable((ConnectContext) any, "iceberg_db", "table1", false);
+                result = true;
+                times = 1;
+            }
+        };
+
+        metadata.dropTable(connectContext, new DropTableStmt(false,
+                new TableRef(QualifiedName.of(Lists.newArrayList(CATALOG_NAME, "iceberg_db", "table1")), null,
+                        NodePosition.ZERO), false));
+    }
+
+    @Test
+    public void testSseCRejectsProcedureCall(@Mocked IcebergCatalog icebergCatalog) {
+        IcebergProcedureRegistry registry = new IcebergProcedureRegistry();
+        registry.register(new RegisterTableProcedure(CATALOG_NAME, icebergCatalog));
+        DatabaseTableName registerTable = DatabaseTableName.of("system", "register_table");
+        DatabaseTableName unknown = DatabaseTableName.of("system", "unknown");
+
+        IcebergMetadata sseC = new IcebergMetadata(CATALOG_NAME, HDFS_ENVIRONMENT, icebergCatalog,
+                Executors.newSingleThreadExecutor(), new IcebergCatalogProperties(sseCConfig()),
+                new ConnectorProperties(ConnectorType.ICEBERG), registry);
+        StarRocksConnectorException error = Assertions.assertThrows(StarRocksConnectorException.class,
+                () -> sseC.getProcedure(registerTable));
+        Assertions.assertTrue(error.getMessage().contains("CALL system.register_table is not supported on SSE-C"),
+                error.getMessage());
+
+        IcebergMetadata plain = new IcebergMetadata(CATALOG_NAME, HDFS_ENVIRONMENT, icebergCatalog,
+                Executors.newSingleThreadExecutor(), DEFAULT_CATALOG_PROPERTIES,
+                new ConnectorProperties(ConnectorType.ICEBERG), registry);
+        Assertions.assertNotNull(plain.getProcedure(registerTable));
+
+        for (IcebergMetadata metadata : List.of(sseC, plain)) {
+            error = Assertions.assertThrows(StarRocksConnectorException.class, () -> metadata.getProcedure(unknown));
+            Assertions.assertTrue(error.getMessage().contains("No such iceberg procedure"), error.getMessage());
+        }
+    }
+
+    private static Map<String, String> sseCConfig() {
+        Map<String, String> config = new HashMap<>(DEFAULT_CONFIG);
+        config.put("aws.s3.sse.type", "sse-c");
+        config.put("aws.s3.sse.customer_key",
+                Base64.getEncoder().encodeToString("0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.UTF_8)));
+        return config;
     }
 
     @Test

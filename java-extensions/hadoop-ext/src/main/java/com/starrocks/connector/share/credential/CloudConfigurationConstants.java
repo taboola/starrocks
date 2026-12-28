@@ -64,10 +64,7 @@ public class CloudConfigurationConstants {
     public static final String AWS_S3_ENABLE_SSL = "aws.s3.enable_ssl";
 
     /**
-     * Server-Side Encryption with Customer-provided keys (SSE-C).
-     * When {@link #AWS_S3_SSE_TYPE} is set to {@link #AWS_S3_SSE_TYPE_SSE_C}, every S3 GetObject/HeadObject
-     * request must carry the customer key headers, so the key is threaded down to both the FE metadata
-     * reader (Iceberg S3FileIO) and the BE data reader.
+     * Server-Side Encryption with Customer-provided keys (SSE-C), for reads only.
      * Default value of the type: [none]
      */
     public static final String AWS_S3_SSE_TYPE = "aws.s3.sse.type";

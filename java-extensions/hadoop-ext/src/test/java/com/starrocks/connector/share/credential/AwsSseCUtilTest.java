@@ -109,6 +109,10 @@ public class AwsSseCUtilTest {
         props.put(CloudConfigurationConstants.AWS_S3_SSE_KEY,
                 Base64.getEncoder().encodeToString("too-short".getBytes(StandardCharsets.UTF_8)));
         Assertions.assertThrows(IllegalArgumentException.class, () -> AwsSseCUtil.validateAndGetKeyMd5(props));
+
+        props.put(CloudConfigurationConstants.AWS_S3_SSE_KEY,
+                Base64.getEncoder().encodeToString("x".repeat(33).getBytes(StandardCharsets.UTF_8)));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> AwsSseCUtil.validateAndGetKeyMd5(props));
     }
 
     @Test
@@ -128,7 +132,9 @@ public class AwsSseCUtilTest {
 
         Map<String, String> orphanMd5 = new HashMap<>();
         orphanMd5.put(CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5, "some-md5");
-        Assertions.assertThrows(IllegalArgumentException.class, () -> AwsSseCUtil.validateAndGetKeyMd5(orphanMd5));
+        IllegalArgumentException error = Assertions.assertThrows(IllegalArgumentException.class,
+                () -> AwsSseCUtil.validateAndGetKeyMd5(orphanMd5));
+        Assertions.assertTrue(error.getMessage().contains(CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5));
     }
 
     @Test

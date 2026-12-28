@@ -41,7 +41,7 @@ public class CredentialUtil {
         doMask(properties, "fs.s3a.encryption.key");
         doMask(properties, "s3.sse.key");
         doMask(properties, "iceberg.catalog.s3.sse.key");
-        // Vended AWS session credentials in Iceberg-native S3FileIO spelling (a REST FileIO carries these).
+        // Vended session credentials under their Iceberg S3FileIO names.
         doMask(properties, "s3.secret-access-key");
         doMask(properties, "s3.session-token");
         doMask(properties, CloudConfigurationConstants.AWS_GLUE_ACCESS_KEY);
@@ -92,19 +92,11 @@ public class CredentialUtil {
         // Remove for jdbc catalog's password
         properties.remove(JDBCResource.PASSWORD);
 
-        // Mask case-insensitively: SHOW CREATE CATALOG prints properties as stored, and the native catalogs
-        // lowercase iceberg.catalog.* keys, so a mixed-case spelling (e.g. iceberg.catalog.S3.SSE.KEY) must
-        // still be masked. PrintableMap.SENSITIVE_KEY already matches ignoring case.
-        String actualKey = configKey;
-        if (!properties.containsKey(configKey)) {
-            for (String key : properties.keySet()) {
-                if (key.equalsIgnoreCase(configKey)) {
-                    actualKey = key;
-                    break;
-                }
+        // Native catalogs lower-case iceberg.catalog.* keys, so every spelling of a key can carry the secret.
+        properties.replaceAll((key, value) -> {
+            if (value == null || !configKey.equalsIgnoreCase(key)) {
+                return value;
             }
-        }
-        properties.computeIfPresent(actualKey, (key, value) -> {
             if (value.length() <= 4) {
                 return CredentialMask.LONG;
             } else {

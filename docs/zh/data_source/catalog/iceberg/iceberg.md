@@ -586,24 +586,28 @@ AWS S3 的 `StorageCredentialParams`：
 ###### aws.s3.sse.type
 
 - 必需：否
-- 描述：Iceberg 表对象所使用的 S3 服务端加密（Server-Side Encryption）类型。有效值：`none`（默认）和 `sse-c`（使用客户自备密钥的服务端加密，SSE-C）。当表的数据文件和元数据文件使用 SSE-C 加密时，请将其设置为 `sse-c`。SSE-C 仅适用于读操作；SSE-C Catalog 为只读，所有数据写入和 DDL 变更 — INSERT、DELETE、TRUNCATE、CREATE/DROP TABLE、ALTER TABLE（包括 `ALTER TABLE ... EXECUTE` 存储过程）、CREATE/ALTER VIEW 以及 CREATE/DROP DATABASE — 都会被拒绝。SSE-C 需要 TLS 连接，因此 `aws.s3.enable_ssl` 必须为 `true`（默认值），且 `aws.s3.endpoint` 不能使用明文 `http://` 协议。SSE-C 按外部 Catalog 配置，不支持在存储卷（storage volume）上使用。本发行版的 v4.1.7 构建中可用；它不属于上游 StarRocks。
+- 描述：Iceberg 表对象所使用的 S3 服务端加密（Server-Side Encryption）类型。有效值：`none`（默认）和 `sse-c`（使用客户自备密钥的服务端加密，SSE-C）。当表的数据文件和元数据文件使用 SSE-C 加密时，请将其设置为 `sse-c`。SSE-C 仅适用于读操作，因此 SSE-C Catalog 为只读。以下操作会被拒绝：INSERT、CTAS、DELETE、TRUNCATE TABLE、CREATE TABLE、DROP TABLE、ALTER TABLE（包括 `ALTER TABLE ... EXECUTE` 存储过程）、CREATE VIEW、ALTER VIEW、CREATE DATABASE、DROP DATABASE 和 `CALL <catalog>.system.register_table`。DROP VIEW 仍可执行；对元数据文件缺失的表执行 DROP TABLE（仅删除 Catalog 中的条目）也可执行。SSE-C 需要 TLS 连接，因此 `aws.s3.enable_ssl` 必须为 `true`（默认值），且 `aws.s3.endpoint` 不能使用明文 `http://` 协议，以 `iceberg.catalog.aws.s3.endpoint` 设置时同样如此。SSE-C 按外部 Catalog 配置，不支持在存储卷（storage volume）上使用。本发行版的 v4.1.7 构建中可用；它不属于上游 StarRocks。
 
 ###### aws.s3.sse.customer_key
 
 - 必需：否
-- 描述：用于加密对象的 base64 编码的 256 位 AES 密钥。当 `aws.s3.sse.type` 为 `sse-c` 时必需。该密钥必须与写入对象时使用的密钥一致，否则读取将失败。该值在 `SHOW CREATE CATALOG` 中会被脱敏。
+- 描述：用于加密对象的 base64 编码的 256 位 AES 密钥。当 `aws.s3.sse.type` 为 `sse-c` 时必需。该密钥必须与写入对象时使用的密钥一致，否则 S3 会拒绝请求。该值在 `SHOW CREATE CATALOG` 中会被脱敏。
 
 ###### aws.s3.sse.customer_key_md5
 
 - 必需：否
-- 描述：客户密钥原始（base64 解码后）字节的 base64 编码 MD5 摘要（S3 要求）。可选；当省略时，StarRocks 会根据 `aws.s3.sse.customer_key` 自动计算。如果提供的值与密钥不匹配，Catalog 创建将失败。
+- 描述：客户密钥原始（base64 解码后）字节的 base64 编码 MD5 摘要（S3 要求）。可选；当省略时，StarRocks 会根据 `aws.s3.sse.customer_key` 自动计算。如果提供的值与密钥不匹配，Catalog 创建将失败。如果显式设置了该参数，则通过 `ALTER CATALOG` 更换密钥时，还必须将该参数设置为新密钥的 MD5 或 `''`。
 
 :::note
 
+- 只有在同时存在 AWS 凭证配置时，BE 才会收到客户密钥。因此，SSE-C Catalog 需要由 REST Catalog 下发的 S3 Vended Credential，或在 Catalog 中显式指定一种 `aws.s3` 认证方式，例如使用 AWS 默认凭证链的 `aws.s3.use_aws_sdk_default_behavior = true`。两者都没有时，元数据可以读取，但数据读取会失败。
 - `aws.s3.sse.*` 由通用的 AWS 凭证加载器解析，因此 SSE-C 同样会对其他基于 S3 的 Catalog（Hive、Hudi、Delta Lake）以及读取相同对象的 `FILES()` 和 broker load 生效。对于这些场景，读取可以成功，但写入会在 BE 失败，且没有 FE 预检查。
 - SSE-C 由原生 S3 reader 应用。`libhdfs` 回退路径（`fallback_to_hadoop_fs_list` 包含 `s3://` 或 `s3a://`）不会发送 SSE-C 请求头，因此经由该路径的读取会失败。
-- 解密后的内容可能会缓存在本地节点：BE 本地 DataCache 保存解密后的数据文件块，FE `IcebergCachingFileIO` 保存解密后的 Iceberg 元数据文件（一个 JVM 级别的内存缓存，以及一个可选的磁盘缓存）。这些缓存以文件路径为键，因此缓存命中时会跳过 S3 的每次请求客户密钥校验——另一个 Catalog，或在 `ALTER CATALOG` 更换密钥后的同一个 Catalog，可能读取到已缓存的解密内容。这些缓存是全局的，而非按 Catalog 划分；可用的开关为 BE `datacache_enable` / 会话变量 `enable_scan_datacache`（数据）和 FE `enable_iceberg_metadata_disk_cache`（元数据磁盘缓存）。
-- 请勿在读取 SSE-C Catalog 的 BE/CN 节点上启用 AWS SDK 的 trace/debug 日志（`aws_sdk_logging_trace_enabled`）：SDK 会将请求头（包含客户密钥）记录到日志中。
+- 解密后的内容可能会被缓存（包括缓存在本地磁盘上），而任何缓存键都不包含客户密钥。因此缓存命中时会跳过 S3 的密钥校验：另一个 Catalog，或通过 `ALTER CATALOG` 更换密钥后的同一个 Catalog，可能读取到已缓存的解密内容。这些缓存是全局的，而非按 Catalog 划分：
+  - BE 上的 Data Cache 数据块（包括从对等节点读取的数据块）：由会话变量 `enable_scan_datacache` 和 BE 配置项 `datacache_enable` 控制。
+  - BE 上的 Parquet Footer 缓存和 Page Cache：由会话变量 `enable_file_metacache` 和 `enable_file_pagecache` 控制，两者默认均为 `true`，且独立于 `enable_scan_datacache`。将 `datacache_enable` 设置为 `false` 也会关闭它们。
+  - FE 上的 Iceberg 元数据文件缓存：默认关闭，因为 `iceberg_metadata_cache_max_entry_size` 为 `0`（`iceberg_metadata_memory_cache_capacity` 也为 `0`，`enable_iceberg_metadata_disk_cache` 为 `false`）。FE 只读取一次这些参数，因此修改后需要重启 FE 才能生效。
+- 请勿在读取 SSE-C Catalog 的 BE/CN 节点上启用 AWS SDK 的 trace/debug 日志（`aws_sdk_logging_trace_enabled`）：SDK 会将请求头（包含客户密钥）记录到日志中。当 `sys_log_level` 为 `DEBUG` 时，FE 上也会发生同样的情况，因此使用 SSE-C Catalog 时请勿使用该级别。
 
 :::
 
@@ -1521,7 +1525,7 @@ StarRocks 使用最近最少使用（LRU）算法来缓存和驱逐数据。基�
 ##### iceberg_metadata_memory_cache_capacity
 
 - 单位：字节
-- 默认值：`536870912`，相当于 512 MB
+- 默认值：`0`，表示禁用内存缓存
 - 描述：内存中允许缓存的元数据的最大大小。
 
 ##### iceberg_metadata_memory_cache_expiration_seconds
@@ -1539,7 +1543,7 @@ StarRocks 使用最近最少使用（LRU）算法来缓存和驱逐数据。基�
 ##### iceberg_metadata_cache_max_entry_size
 
 - 单位：字节
-- 默认值：`8388608`，相当于 8 MB
+- 默认值：`0`，表示禁用元数据文件缓存
 - 描述：可以缓存的文件的最大大小。超过此参数值的文件无法缓存。如果查询请求这些文件，StarRocks 将从远端存储中检索它们。
 
 ##### enable_background_refresh_connector_metadata

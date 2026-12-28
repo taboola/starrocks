@@ -104,6 +104,18 @@ public class IcebergDeleteSinkTest {
     }
 
     @Test
+    public void testInitPropagatesWriteCredentialFailure() {
+        StarRocksConnectorException failure = new StarRocksConnectorException("write rejected");
+        when(IcebergUtil.getVendedCloudConfigurationForWrite(any(), any(IcebergTable.class))).thenThrow(failure);
+
+        IcebergTable icebergTable = mock(IcebergTable.class);
+        when(icebergTable.getNativeTable()).thenReturn(mock(org.apache.iceberg.Table.class));
+        IcebergDeleteSink sink = new IcebergDeleteSink(icebergTable, new TupleDescriptor(new TupleId(0), "DeleteTuple"),
+                new SessionVariable());
+        assertSame(failure, assertThrows(StarRocksConnectorException.class, sink::init));
+    }
+
+    @Test
     public void testMissingFileColumn() {
         // Create a tuple descriptor without _file column
         TupleDescriptor desc = new TupleDescriptor(new TupleId(0), "DeleteTuple");

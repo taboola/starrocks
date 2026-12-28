@@ -80,17 +80,6 @@ public class AwsCloudConfiguration extends CloudConfiguration {
         return this.enableSseC;
     }
 
-    // Re-attach SSE-C material from another AWS configuration when this one has none. Used for the vended-
-    // credentials path, whose rebuilt configuration would otherwise drop the catalog's SSE-C key.
-    public void copySseCFrom(AwsCloudConfiguration source) {
-        if (this.enableSseC || source == null || !source.enableSseC) {
-            return;
-        }
-        this.enableSseC = true;
-        this.sseCKey = source.sseCKey;
-        this.sseCKeyMd5 = source.sseCKeyMd5;
-    }
-
     @Override
     public void applyToConfiguration(Configuration configuration) {
         super.applyToConfiguration(configuration);
@@ -153,28 +142,13 @@ public class AwsCloudConfiguration extends CloudConfiguration {
             enablePathStyleAccess = Boolean.parseBoolean(
                 properties.get(CloudConfigurationConstants.AWS_S3_ENABLE_PATH_STYLE_ACCESS));
         }
-        loadSseCFields(properties);
-    }
-
-    // Validates the SSE-C material (bad key, mismatched MD5, or non-TLS connection fail fast) and, when
-    // enabled, canonicalizes the key and records the computed MD5.
-    private void loadSseCFields(Map<String, String> properties) {
-        String keyMd5 = AwsSseCUtil.validateAndGetKeyMd5(properties);
+        // Rejects a bad key, a mismatched MD5 and a non-TLS connection.
+        sseCKeyMd5 = AwsSseCUtil.validateAndGetKeyMd5(properties);
         enableSseC = AwsSseCUtil.isSseCEnabled(properties);
         if (enableSseC) {
             AwsSseCUtil.validateSseCTls(properties);
             sseCKey = AwsSseCUtil.canonicalizeKey(properties.get(CloudConfigurationConstants.AWS_S3_SSE_KEY));
-            sseCKeyMd5 = keyMd5;
         }
-    }
-
-    // Merge SSE-C from a catalog's properties onto a vended-credentials configuration that carries none yet
-    // (REST vended-credentials catalogs, whose typed config is CloudType.DEFAULT). No-op once SSE-C is set.
-    public void applySseCFromProperties(Map<String, String> properties) {
-        if (enableSseC) {
-            return;
-        }
-        loadSseCFields(properties);
     }
 
     @Override

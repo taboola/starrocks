@@ -19,6 +19,8 @@ import com.google.common.collect.Maps;
 import com.starrocks.catalog.IcebergTable;
 import com.starrocks.connector.CatalogConnector;
 import com.starrocks.connector.ConnectorMgr;
+import com.starrocks.connector.exception.StarRocksConnectorException;
+import com.starrocks.connector.iceberg.IcebergUtil;
 import com.starrocks.credential.CloudConfiguration;
 import com.starrocks.credential.CloudConfigurationFactory;
 import com.starrocks.qe.SessionVariable;
@@ -26,6 +28,8 @@ import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.thrift.TCompressionType;
 import com.starrocks.thrift.TDataSink;
 import mockit.Expectations;
+import mockit.Mock;
+import mockit.MockUp;
 import mockit.Mocked;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.io.FileIO;
@@ -104,6 +108,32 @@ public class IcebergTableSinkTest {
         TDataSink t = sink.toThrift();
         // compression_type should map "zstd" -> TCompressionType.ZSTD
         Assertions.assertEquals(TCompressionType.ZSTD, t.getIceberg_table_sink().getCompression_type());
+    }
+
+    @Test
+    public void testConstructorPropagatesWriteCredentialFailure(@Mocked IcebergTable icebergTable,
+                                                                @Mocked Table nativeTable,
+                                                                @Mocked SessionVariable sessionVariable) {
+        StarRocksConnectorException failure = new StarRocksConnectorException("write rejected");
+        new MockUp<IcebergUtil>() {
+            @Mock
+            public CloudConfiguration getVendedCloudConfigurationForWrite(String catalogName, IcebergTable table) {
+                throw failure;
+            }
+        };
+        new Expectations() {
+            {
+                icebergTable.getNativeTable();
+                result = nativeTable;
+
+                nativeTable.location();
+                result = "s3://bucket/c";
+            }
+        };
+
+        TupleDescriptor desc = new TupleDescriptor(new TupleId(0));
+        Assertions.assertSame(failure, Assertions.assertThrows(StarRocksConnectorException.class,
+                () -> new IcebergTableSink(icebergTable, desc, false, sessionVariable, null)));
     }
 
     @Test

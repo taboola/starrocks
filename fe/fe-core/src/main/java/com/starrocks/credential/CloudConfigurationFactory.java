@@ -135,32 +135,38 @@ public class CloudConfigurationFactory {
             }
         }
         copySseCProperties(properties, copiedProperties);
-        return buildCloudConfigurationForStorage(copiedProperties);
+        try {
+            return buildCloudConfigurationForStorage(copiedProperties);
+        } catch (IllegalArgumentException e) {
+            if (!isNativeCustomSseType(properties.get(S3FileIOProperties.SSE_TYPE))) {
+                throw e;
+            }
+            throw new IllegalArgumentException(
+                    "Invalid SSE-C settings in the table's s3.sse.* properties: " + e.getMessage(), e);
+        }
     }
 
-    // Translate SSE-C from the source properties (either the StarRocks aws.s3.sse.* keys or the Iceberg-native
-    // s3.sse.* keys a REST catalog's FileIO carries) onto the rebuilt vended-credentials configuration.
-    public static void copySseCProperties(Map<String, String> source, Map<String, String> target) {
-        if (source.get(CloudConfigurationConstants.AWS_S3_SSE_TYPE) != null) {
-            target.put(CloudConfigurationConstants.AWS_S3_SSE_TYPE,
-                    source.get(CloudConfigurationConstants.AWS_S3_SSE_TYPE));
-            putIfPresent(source, CloudConfigurationConstants.AWS_S3_SSE_KEY,
-                    target, CloudConfigurationConstants.AWS_S3_SSE_KEY);
-            putIfPresent(source, CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5,
-                    target, CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5);
-        } else if (isNativeCustomSseType(source.get(S3FileIOProperties.SSE_TYPE))) {
-            // Iceberg matches the type case-insensitively (S3RequestUtil.configureEncryption lowercases it), so
-            // a vended s3.sse.type of CUSTOM must translate too, or FE reads use SSE-C while BE does not.
+    // s3.sse.type, which the FE's S3FileIO follows, takes precedence over aws.s3.sse.*, so BE uses the same key.
+    private static void copySseCProperties(Map<String, String> source, Map<String, String> target) {
+        String nativeType = source.get(S3FileIOProperties.SSE_TYPE);
+        if (isNativeCustomSseType(nativeType)) {
             target.put(CloudConfigurationConstants.AWS_S3_SSE_TYPE,
                     CloudConfigurationConstants.AWS_S3_SSE_TYPE_SSE_C);
             putIfPresent(source, S3FileIOProperties.SSE_KEY,
                     target, CloudConfigurationConstants.AWS_S3_SSE_KEY);
             putIfPresent(source, S3FileIOProperties.SSE_MD5,
                     target, CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5);
+        } else if (nativeType == null && source.get(CloudConfigurationConstants.AWS_S3_SSE_TYPE) != null) {
+            target.put(CloudConfigurationConstants.AWS_S3_SSE_TYPE,
+                    source.get(CloudConfigurationConstants.AWS_S3_SSE_TYPE));
+            putIfPresent(source, CloudConfigurationConstants.AWS_S3_SSE_KEY,
+                    target, CloudConfigurationConstants.AWS_S3_SSE_KEY);
+            putIfPresent(source, CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5,
+                    target, CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5);
         }
     }
 
-    private static boolean isNativeCustomSseType(String sseType) {
+    public static boolean isNativeCustomSseType(String sseType) {
         return sseType != null && S3FileIOProperties.SSE_TYPE_CUSTOM.equalsIgnoreCase(sseType.trim());
     }
 
