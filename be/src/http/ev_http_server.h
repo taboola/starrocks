@@ -19,12 +19,14 @@
 
 #include <event2/event.h>
 
+#include <atomic>
 #include <functional>
 #include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "butil/fd_guard.h"
 #include "common/status.h"
 #include "http/http_handler.h"
 #include "http/http_method.h"
@@ -75,6 +77,8 @@ public:
     }
 
     Status start();
+    // If stopped inside an HTTP callback, workers finish the current event.
+    // Otherwise they skip subsequent HTTP callbacks. Pending replies may be lost.
     void stop();
     void join();
 
@@ -106,6 +110,9 @@ private:
     // mode is disabled — in that case all workers share `_server_fd`.
     std::vector<int> _worker_fds;
     std::vector<std::thread> _workers;
+    // stop() writes one byte that is never read, so the event every worker has on the read end breaks its loop.
+    butil::fd_guard _wake_read_fd;
+    butil::fd_guard _wake_write_fd;
 
     pthread_rwlock_t _rw_lock;
 
@@ -117,7 +124,10 @@ private:
     PathTrie<HttpHandler*> _head_handlers;
     PathTrie<HttpHandler*> _options_handlers;
     std::vector<struct event_base*> _event_bases;
+    std::vector<struct event*> _wake_events;
     std::vector<struct evhttp*> _https;
+    // Set under _rw_lock; the HTTP callbacks read it without the lock.
+    std::atomic<bool> _stopping{false};
     AuthVerifier _auth_verifier;
     // Set true once `start()` begins; gates `set_auth_verifier` so the verifier
     // can't be swapped after worker threads start reading it.

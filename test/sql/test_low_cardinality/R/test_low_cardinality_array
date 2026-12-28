@@ -404,6 +404,11 @@ select lower(x1), upper(MIN(HEX(x2))) from (select a1[1] x1, array_max(a2) x2 fr
 anhui	5457
 beijing	5457
 -- !result
+with cte as (select a1, a2 from s1) select a1 from cte where a2[1] = 'JX' order by a1 limit 2;
+-- result:
+["Hebei","Hong Kong","Macao","Guangxi"]
+["Hong Kong","Jiangsu","Tibet","Yunnan","Fujian"]
+-- !result
 -- name: test_low_array_with_dict_predicate
 CREATE TABLE `s3` (
   `v1` bigint(20) NULL COMMENT "",

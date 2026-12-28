@@ -336,6 +336,8 @@ select lower(MAX(upper(a1[1]))) from s1 group by a2[1] order by a2[1] limit 2;
 
 select lower(x1), upper(MIN(HEX(x2))) from (select a1[1] x1, array_max(a2) x2 from s1) y group by x1 order by x1 limit 2;
 
+with cte as (select a1, a2 from s1) select a1 from cte where a2[1] = 'JX' order by a1 limit 2;
+
 -- name: test_low_array_with_dict_predicate
 
 CREATE TABLE `s3` (

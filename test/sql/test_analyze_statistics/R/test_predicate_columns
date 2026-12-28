@@ -146,3 +146,8 @@ admin set frontend config ('enable_statistic_collect_on_first_load'='true');
 admin set frontend config ('enable_statistic_collect'='false');
 -- result:
 -- !result
+
+CLEANUP {
+    admin set frontend config ('enable_statistic_collect_on_first_load'='true');
+    admin set frontend config ('enable_statistic_collect'='true');
+} END CLEANUP

@@ -1,4 +1,4 @@
--- name: test_statistic_auto_collect_table_property
+-- name: test_statistic_auto_collect_table_property @sequential
 create database analyze_auto_collect_${uuid0};
 -- result:
 -- !result
@@ -30,6 +30,9 @@ drop stats t_collect;
 -- result:
 -- !result
 drop stats t_skip;
+-- result:
+-- !result
+ADMIN SET FRONTEND CONFIG ("enable_trigger_analyze_job_immediate" = "true");
 -- result:
 -- !result
 create analyze full database analyze_auto_collect_${uuid0};

@@ -8,6 +8,9 @@ create database test_overwrite_statistics;
 use test_overwrite_statistics;
 -- result:
 -- !result
+ADMIN SET FRONTEND CONFIG ("enable_statistic_collect_on_first_load" = "true");
+-- result:
+-- !result
 create table test_overwrite_stats_table (k1 int) properties("replication_num"="1");
 -- result:
 -- !result

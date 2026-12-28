@@ -50,3 +50,8 @@ select `table`, array_join(array_sort(split(`columns`, ',')), ',') from informat
 
 admin set frontend config ('enable_statistic_collect_on_first_load'='true');
 admin set frontend config ('enable_statistic_collect'='false');
+
+CLEANUP {
+    admin set frontend config ('enable_statistic_collect_on_first_load'='true');
+    admin set frontend config ('enable_statistic_collect'='true');
+} END CLEANUP

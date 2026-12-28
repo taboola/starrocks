@@ -857,8 +857,11 @@ TEST_F(EncryptionFunctionsTest, aes_encrypt_batch_constant_key_mode_Test) {
     LOG(INFO) << "Batch encryption (constant key/mode): " << batch_size << " rows in " << elapsed_ms << " ms"
               << " (" << throughput << " rows/sec)";
 
+#if !defined(__SANITIZE_ADDRESS__) && !defined(ADDRESS_SANITIZER)
     // Performance baseline: should complete 10000 rows encryption within 100ms
+    // Skipped under AddressSanitizer, where the wall-clock time reflects instrumentation overhead and CPU contention.
     EXPECT_LT(elapsed_ms, 100.0) << "Batch encryption too slow!";
+#endif
 }
 
 // Test ECB mode with NULL IV (ECB mode does not require IV)

@@ -242,6 +242,8 @@ class StarrocksSQLApiLib(object):
         self.data_path = common_data_path
         self.db = list()
         self.resource = list()
+        # The case's CLEANUP statements with this run's uuids, set by _init_data; empty until then.
+        self.case_cleanup = list()
         self.arrow_sql_lib = ArrowSqlLib()
         # The alter statement each thread last ran, see _remember_alter.
         self._last_alter_local = threading.local()
@@ -2572,7 +2574,22 @@ class StarrocksSQLApiLib(object):
             if orig_value is not None:
                 self.execute_sql(f"set enable_materialized_view_rewrite = {orig_value};", True)
 
-    def print_hit_materialized_view(self, query, *expects, timeout=10, interval=0.2) -> str:
+    @staticmethod
+    def _log_last_explain(query, res, reason):
+        """
+        log the last EXPLAIN of a plan check that gave up, so the case log shows why.
+
+        A long plan keeps its first 50 and last 150 lines: the scan nodes, which name the MVs, come last.
+        """
+        if res["status"]:
+            lines = "\n".join("\t".join(str(col) for col in row) for row in res["result"]).split("\n")
+        else:
+            lines = ["EXPLAIN failed: %s" % (res.get("msg"),)]
+        if len(lines) > 200:
+            lines = lines[:50] + ["... %d lines omitted ..." % (len(lines) - 200)] + lines[-150:]
+        self_print("%s\nquery: %s\nlast plan:\n%s" % (reason, query, "\n".join(lines)), logout=True)
+
+    def print_hit_materialized_view(self, query, *expects, timeout=10, interval=0.2, expect_hit=True) -> str:
         """
         assert every name in ``expects`` appears in the plan for query
 
@@ -2584,14 +2601,26 @@ class StarrocksSQLApiLib(object):
         repeats until every marker appears. Without it the return value is free-form output that
         lands in an R file, and there is nothing to wait for except stability, so the original
         one-second settle wait is kept.
+
+        Pass expect_hit=False when the R file expects absence. Polling for presence
+        would otherwise return on the first transient hit after an external write.
         """
         tools.assert_true(timeout > 0, "print_hit_materialized_view: timeout must be positive, got %s" % timeout)
         tools.assert_true(interval > 0, "print_hit_materialized_view: interval must be positive, got %s" % interval)
+        tools.assert_true(isinstance(expect_hit, bool), "expect_hit must be a boolean")
+        tools.assert_true(expects or expect_hit, "expect_hit=False requires plan markers")
+
+        last_explain = None
 
         def check_mv():
+            nonlocal last_explain
             sql = "explain %s" % (query)
             res = self.retry_execute_sql(sql, True)
+            last_explain = res
             if not res["status"]:
+                # A failed EXPLAIN does not prove that an MV is absent.
+                if not expect_hit:
+                    tools.assert_true(False, "EXPLAIN failed while checking MV absence: %s" % res)
                 print(res)
                 return False
             plan = str(res["result"])
@@ -2616,10 +2645,14 @@ class StarrocksSQLApiLib(object):
 
         deadline = time.monotonic() + timeout
         while True:
-            if self._with_materialized_view_rewrite(check_mv):
-                return True
+            hit = self._with_materialized_view_rewrite(check_mv)
+            if not expect_hit:
+                log.info("MV absence check: hit=%s" % hit)
+            if hit == expect_hit:
+                return hit
             if time.monotonic() >= deadline:
-                return False
+                self._log_last_explain(query, last_explain, "expected MV hit=%s for %s, got %s" % (expect_hit, expects, hit))
+                return hit
             time.sleep(interval)
 
     def print_hit_materialized_views(self, query, *expects, timeout=10, interval=0.2) -> str:
@@ -2635,9 +2668,13 @@ class StarrocksSQLApiLib(object):
         tools.assert_true(timeout > 0, "print_hit_materialized_views: timeout must be positive, got %s" % timeout)
         tools.assert_true(interval > 0, "print_hit_materialized_views: interval must be positive, got %s" % interval)
 
+        last_explain = None
+
         def extract_mvs():
+            nonlocal last_explain
             sql = "explain %s" % (query)
             res = self.retry_execute_sql(sql, True)
+            last_explain = res
             if not res["status"]:
                 print(res)
                 return ""
@@ -2671,6 +2708,7 @@ class StarrocksSQLApiLib(object):
             if all(e in hit_set for e in expects):
                 return last_result
             if time.monotonic() >= deadline:
+                self._log_last_explain(query, last_explain, "expected MVs %s, got '%s'" % (expects, last_result))
                 return last_result
             time.sleep(interval)
 
@@ -3664,8 +3702,8 @@ out.append("${{dictMgr.NO_DICT_STRING_COLUMNS.contains(cid)}}")
             res = self.post_http_request(exec_url)
 
             res_json = json.loads(res)
-            tools.assert_dict_contains_subset(
-                {"status": "OK"}, res_json, f"failed to update be config [response={res}] [url={exec_url}]"
+            tools.assert_equal(
+                res_json.get("status"), "OK", f"failed to update be config [response={res}] [url={exec_url}]"
             )
 
     def get_resource_group_id(self, name):
@@ -4422,8 +4460,16 @@ out.append("${{dictMgr.NO_DICT_STRING_COLUMNS.contains(cid)}}")
         else:
             return None
 
-    def _wait_for_query_detail(self, filter_func, raw_result=False):
-        timeout_sec = 5
+    def _wait_for_query_detail(self, filter_func, raw_result=False, require_profile=False):
+        if require_profile:
+            # The profile is attached to the query detail after the query has finished, so a detail can
+            # exist for a while without it. Wait until the finished detail carries one.
+            timeout_sec = 30
+            match_func = filter_func
+            filter_func = lambda detail: match_func(detail) \
+                and detail.get("state") == "FINISHED" and bool(detail.get("profile"))
+        else:
+            timeout_sec = 5
         for retry_count in range(timeout_sec):
             query_detail = self._find_query_detail(filter_func)
             if query_detail is None:
@@ -4450,10 +4496,13 @@ out.append("${{dictMgr.NO_DICT_STRING_COLUMNS.contains(cid)}}")
             escaped_detail_str = json.dumps(escaped_detail)
             return escaped_detail_str
 
+        if require_profile:
+            tools.assert_true(False, f"No finished query detail with a profile after {timeout_sec} seconds")
         tools.assert_true(False, "Failed to get query detail after 3 retries")
 
-    def wait_for_query_detail(self, query_id, raw_result=False):
-        return self._wait_for_query_detail(lambda detail: detail.get("queryId") == query_id, raw_result)
+    def wait_for_query_detail(self, query_id, raw_result=False, require_profile=False):
+        return self._wait_for_query_detail(
+            lambda detail: detail.get("queryId") == query_id, raw_result, require_profile)
 
     def wait_for_prepared_stmt_detail(self, prepared_stmt_id):
         def is_prepared_stmt_detail(detail):

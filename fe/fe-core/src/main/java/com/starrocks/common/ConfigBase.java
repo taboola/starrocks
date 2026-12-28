@@ -295,6 +295,12 @@ public class ConfigBase {
                             "milliseconds, current value: " + confVal);
                 }
                 break;
+            case "max_external_user_connections":
+                if (Integer.parseInt(confVal) <= 0) {
+                    throw new InvalidConfException("'max_external_user_connections' must be a positive number, "
+                            + "current value: " + confVal);
+                }
+                break;
             case "db_used_data_quota_update_interval_secs":
                 int intVal = Integer.parseInt(confVal);
                 if (intVal < 30) {

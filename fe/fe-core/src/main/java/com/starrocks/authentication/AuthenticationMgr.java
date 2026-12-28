@@ -64,7 +64,6 @@ import java.util.stream.Collectors;
 public class AuthenticationMgr {
     private static final Logger LOG = LogManager.getLogger(AuthenticationMgr.class);
     public static final String ROOT_USER = "root";
-    public static final long DEFAULT_MAX_CONNECTION_FOR_EXTERNAL_USER = 1000;
 
     // core data structure
     // user identity -> all the authentication information
@@ -180,19 +179,18 @@ public class AuthenticationMgr {
     }
 
     /**
-     * Get max connection number based on plain username, the user should be an internal user,
-     * if the user doesn't exist in SR, it will throw an exception.
+     * Get the per-FE connection limit of a plain username: the max_user_connections property of a user
+     * with a StarRocks account, otherwise {@link Config#max_external_user_connections}.
      *
-     * @param userName plain username saved in SR
+     * @param userName plain username
      * @return max connection number of the user
      */
     public long getMaxConn(String userName) {
         UserProperty userProperty = userNameToProperty.get(userName);
         if (userProperty == null) {
-            return DEFAULT_MAX_CONNECTION_FOR_EXTERNAL_USER;
-        } else {
-            return userNameToProperty.get(userName).getMaxConn();
+            return Config.max_external_user_connections;
         }
+        return userProperty.getMaxConn();
     }
 
     private boolean match(String remoteUser, String remoteHost, boolean isDomain, UserAuthenticationInfo info) {

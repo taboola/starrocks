@@ -8,6 +8,9 @@ CREATE DATABASE test_array_stats;
 USE test_array_stats;
 -- result:
 -- !result
+ADMIN SET FRONTEND CONFIG ("enable_statistic_collect_on_first_load" = "true");
+-- result:
+-- !result
 create table test_array_ndv(
     k1 int,
     int_arr array<int>,

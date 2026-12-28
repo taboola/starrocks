@@ -17,6 +17,7 @@ package com.starrocks.authentication;
 import com.starrocks.authorization.AuthorizationMgr;
 import com.starrocks.catalog.UserIdentity;
 import com.starrocks.common.AnalysisException;
+import com.starrocks.common.Config;
 import com.starrocks.common.Pair;
 import com.starrocks.mysql.MysqlPassword;
 import com.starrocks.persist.AlterUserInfo;
@@ -391,7 +392,25 @@ public class AuthenticationManagerTest {
         DDLStmtExecutor.execute(dropStmt, ctx);
         Assertions.assertFalse(manager.doesUserExist(testUserWithIp));
 
-        Assertions.assertEquals(AuthenticationMgr.DEFAULT_MAX_CONNECTION_FOR_EXTERNAL_USER, manager.getMaxConn("test"));
+        Assertions.assertEquals(Config.max_external_user_connections, manager.getMaxConn("test"));
+    }
+
+    @Test
+    public void testMaxConnOfUserWithoutAccountFollowsConfig() throws Exception {
+        AuthenticationMgr manager = ctx.getGlobalStateMgr().getAuthenticationMgr();
+        int originalLimit = Config.max_external_user_connections;
+        long rootLimit = manager.getUserProperty(AuthenticationMgr.ROOT_USER).getMaxConn();
+        try {
+            Config.max_external_user_connections = 7;
+            Assertions.assertEquals(7, manager.getMaxConn("user_without_account"));
+            Assertions.assertEquals(rootLimit, manager.getMaxConn(AuthenticationMgr.ROOT_USER));
+
+            Config.max_external_user_connections = 30;
+            Assertions.assertEquals(30, manager.getMaxConn("user_without_account"));
+            Assertions.assertEquals(rootLimit, manager.getMaxConn(AuthenticationMgr.ROOT_USER));
+        } finally {
+            Config.max_external_user_connections = originalLimit;
+        }
     }
 
     @Test
