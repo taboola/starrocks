@@ -561,6 +561,7 @@ AWS S3 用の `StorageCredentialParams`:
 
 :::note
 
+- SSE-C は `aws.s3.sse.*` で設定してください。Iceberg 独自の `s3.sse.type = custom` (`iceberg.catalog.` プレフィックスの有無を問いません) や、`iceberg.catalog.aws.s3.sse.*` のプロパティを設定したカタログは拒否されます。`ALTER CATALOG` では古いプロパティを削除できないため、これらの記法をすでに使用しているカタログは、いったん削除してから `aws.s3.sse.*` を使用して作り直してください。付与済みの権限は新しいカタログに引き継がれないため、事前に控えておいてください。REST サーバーがテーブルに対して送信する `s3.sse.*` の設定は引き続きサポートされ、BE は FE と同じキーを使用します。
 - BE が顧客キーを受け取るのは、AWS の認証情報の構成も併せて渡される場合のみです。そのため SSE-C カタログには、REST カタログから払い出される S3 の Vended Credential か、カタログで明示的に指定した `aws.s3` の認証方法 (例: AWS のデフォルト認証情報チェーンを使用する `aws.s3.use_aws_sdk_default_behavior = true`) が必要です。どちらもない場合、メタデータは読み取れますが、データの読み取りは失敗します。
 - `aws.s3.sse.*` は汎用の AWS 認証情報ローダーで解析されるため、SSE-C は他の S3 ベースのカタログ (Hive、Hudi、Delta Lake) や、同じオブジェクトを読み取る `FILES()`・broker load にも適用されます。これらでは読み取りは成功しますが、書き込みは FE の事前チェックなしに BE で失敗します。
 - SSE-C はネイティブ S3 リーダーによって適用されます。`libhdfs` フォールバック (`fallback_to_hadoop_fs_list` に `s3://` または `s3a://` を含む場合) は SSE-C ヘッダーを送信しないため、そこを経由した読み取りは失敗します。

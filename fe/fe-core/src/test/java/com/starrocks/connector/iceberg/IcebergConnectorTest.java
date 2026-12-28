@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 public class IcebergConnectorTest {
@@ -91,11 +92,16 @@ public class IcebergConnectorTest {
                 () -> IcebergConnector.withIcebergSseProperties(properties));
     }
 
-    // A REST catalog without static AWS credentials, as used with vended credentials.
-    private static Map<String, String> restSseCProperties() {
+    private static Map<String, String> restProperties() {
         Map<String, String> properties = new HashMap<>();
         properties.put("iceberg.catalog.type", "rest");
         properties.put("enable_iceberg_metadata_cache", "false");
+        return properties;
+    }
+
+    // A REST catalog without static AWS credentials, as used with vended credentials.
+    private static Map<String, String> restSseCProperties() {
+        Map<String, String> properties = restProperties();
         properties.put(CloudConfigurationConstants.AWS_S3_SSE_TYPE, "sse-c");
         properties.put(CloudConfigurationConstants.AWS_S3_SSE_KEY, VALID_SSE_C_KEY);
         return properties;
@@ -162,5 +168,50 @@ public class IcebergConnectorTest {
         Map<String, String> properties = restSseCProperties();
         properties.put(CloudConfigurationConstants.AWS_S3_SSE_KEY, "too-short");
         assertRejected(properties, "256-bit");
+    }
+
+    @Test
+    public void testIcebergSseCTypeIsRejected() {
+        mockRestCatalog(new HashMap<>());
+        for (String typeKey : new String[] {"s3.sse.type", "iceberg.catalog.s3.sse.type", "Iceberg.Catalog.S3.SSE.Type"}) {
+            Map<String, String> properties = restProperties();
+            properties.put(typeKey, " Custom ");
+            assertRejectedByConnector(properties, "aws.s3.sse.type = sse-c and aws.s3.sse.customer_key");
+
+            properties.put(CloudConfigurationConstants.AWS_S3_SSE_TYPE, "none");
+            assertRejectedByConnector(properties, "aws.s3.sse.type = sse-c and aws.s3.sse.customer_key");
+        }
+    }
+
+    @Test
+    public void testOtherIcebergSseTypesAreAccepted() {
+        mockRestCatalog(new HashMap<>());
+        for (String type : new String[] {"none", "s3", "kms", "dsse-kms"}) {
+            Map<String, String> properties = restProperties();
+            properties.put("iceberg.catalog.s3.sse.type", type);
+            Assertions.assertDoesNotThrow(() -> createConnector(properties));
+        }
+    }
+
+    @Test
+    public void testPrefixedAwsSsePropertiesAreRejected() {
+        mockRestCatalog(new HashMap<>());
+        for (String key : new String[] {"iceberg.catalog.aws.s3.sse.type", "iceberg.catalog.aws.s3.sse.customer_key",
+                "Iceberg.Catalog.AWS.S3.SSE.Customer_Key_MD5"}) {
+            for (Map<String, String> properties : List.of(restProperties(), restSseCProperties())) {
+                properties.put(key, VALID_SSE_C_KEY);
+                StarRocksConnectorException error = assertRejectedByConnector(properties,
+                        "'" + key + "' is not supported; set it without the 'iceberg.catalog.' prefix");
+                Assertions.assertFalse(error.getMessage().contains(VALID_SSE_C_KEY), error.getMessage());
+            }
+        }
+    }
+
+    private static StarRocksConnectorException assertRejectedByConnector(Map<String, String> properties,
+                                                                         String reason) {
+        StarRocksConnectorException error =
+                Assertions.assertThrows(StarRocksConnectorException.class, () -> createConnector(properties));
+        Assertions.assertTrue(error.getMessage().contains(reason), error.getMessage());
+        return error;
     }
 }

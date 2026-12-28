@@ -41,6 +41,8 @@ public class CredentialUtil {
         doMask(properties, "fs.s3a.encryption.key");
         doMask(properties, "s3.sse.key");
         doMask(properties, "iceberg.catalog.s3.sse.key");
+        doMask(properties, IcebergCatalogProperties.ICEBERG_CUSTOM_PROPERTIES_PREFIX +
+                CloudConfigurationConstants.AWS_S3_SSE_KEY);
         // Vended session credentials under their Iceberg S3FileIO names.
         doMask(properties, "s3.secret-access-key");
         doMask(properties, "s3.session-token");

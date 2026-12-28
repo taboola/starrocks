@@ -1,0 +1,22 @@
+-- name: test_iceberg_sse_c
+
+create external catalog iceberg_sse_c_${uuid0} PROPERTIES ("type"="iceberg", "iceberg.catalog.type"="hive", "iceberg.catalog.hive.metastore.uris"="thrift://127.0.0.1:9083", "enable_iceberg_metadata_cache"="false", "aws.s3.region"="us-west-2", "aws.s3.access_key"="access_key", "aws.s3.secret_key"="secret_key", "aws.s3.sse.type"="sse-c", "aws.s3.sse.customer_key"="MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=");
+function: assert_query_contains('show create catalog iceberg_sse_c_${uuid0}', "\"aws.s3.sse.customer_key\"  =  \"MD******Y=\"")
+function: assert_query_not_contains('show create catalog iceberg_sse_c_${uuid0}', "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+
+-- Iceberg's own spelling of SSE-C is rejected
+function: assert_query_error_contains('create external catalog iceberg_sse_c_rejected_${uuid0} PROPERTIES ("type"="iceberg", "iceberg.catalog.type"="hive", "iceberg.catalog.hive.metastore.uris"="thrift://127.0.0.1:9083", "s3.sse.type"="custom")', "Iceberg's 's3.sse.type' = 'custom' is not supported")
+function: assert_query_error_contains('create external catalog iceberg_sse_c_rejected_${uuid0} PROPERTIES ("type"="iceberg", "iceberg.catalog.type"="hive", "iceberg.catalog.hive.metastore.uris"="thrift://127.0.0.1:9083", "iceberg.catalog.s3.sse.type"="custom")', "Iceberg's 's3.sse.type' = 'custom' is not supported")
+function: assert_query_error_contains('create external catalog iceberg_sse_c_rejected_${uuid0} PROPERTIES ("type"="iceberg", "iceberg.catalog.type"="hive", "iceberg.catalog.hive.metastore.uris"="thrift://127.0.0.1:9083", "iceberg.catalog.aws.s3.sse.customer_key"="MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")', "Property 'iceberg.catalog.aws.s3.sse.customer_key' is not supported")
+
+-- SSE-C needs TLS
+function: assert_query_error_contains('create external catalog iceberg_sse_c_rejected_${uuid0} PROPERTIES ("type"="iceberg", "iceberg.catalog.type"="hive", "iceberg.catalog.hive.metastore.uris"="thrift://127.0.0.1:9083", "aws.s3.endpoint"="http://127.0.0.1:9000", "aws.s3.sse.type"="sse-c", "aws.s3.sse.customer_key"="MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")', "requires TLS, but 'aws.s3.endpoint' = 'http://127.0.0.1:9000'")
+
+alter catalog iceberg_sse_c_${uuid0} set ("aws.s3.sse.customer_key"="YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODk=");
+function: assert_query_contains('show create catalog iceberg_sse_c_${uuid0}', "\"aws.s3.sse.customer_key\"  =  \"YW******k=\"")
+function: assert_query_not_contains('show create catalog iceberg_sse_c_${uuid0}', "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+function: assert_query_not_contains('show create catalog iceberg_sse_c_${uuid0}', "YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODk=")
+CLEANUP {
+    drop catalog if exists iceberg_sse_c_${uuid0};
+    drop catalog if exists iceberg_sse_c_rejected_${uuid0};
+} END CLEANUP

@@ -561,6 +561,7 @@ If you choose AWS S3 as storage for your Iceberg cluster, take one of the follow
 
 :::note
 
+- Configure SSE-C with `aws.s3.sse.*` only. A catalog that sets Iceberg's own `s3.sse.type = custom` (with or without the `iceberg.catalog.` prefix) or any `iceberg.catalog.aws.s3.sse.*` property is rejected. A catalog that already uses one of these spellings must be dropped and created again with `aws.s3.sse.*`, because `ALTER CATALOG` cannot remove the old property. Save its grants first: they do not carry over to the new catalog. `s3.sse.*` settings that a REST server sends for a table are still supported, and BE uses the same key as FE.
 - The BE receives the customer key only together with an AWS credential configuration. An SSE-C catalog therefore needs either vended S3 credentials from the REST catalog, or an explicit `aws.s3` authentication method in the catalog, for example `aws.s3.use_aws_sdk_default_behavior = true` for the default AWS credential chain. Without one, metadata can be read but data reads fail.
 - `aws.s3.sse.*` is parsed by the generic AWS credential loader, so SSE-C also takes effect for other S3-backed catalogs (Hive, Hudi, Delta Lake) and for `FILES()` and broker load that read the same objects. For those, reads work but writes fail in the BE with no FE pre-check.
 - SSE-C is applied by the native S3 reader. The `libhdfs` fallback (`fallback_to_hadoop_fs_list` including `s3://` or `s3a://`) does not send the SSE-C headers, so reads routed through it fail.

@@ -67,6 +67,7 @@ public class CloudConfigurationConstants {
      * Server-Side Encryption with Customer-provided keys (SSE-C), for reads only.
      * Default value of the type: [none]
      */
+    public static final String AWS_S3_SSE_PREFIX = "aws.s3.sse.";
     public static final String AWS_S3_SSE_TYPE = "aws.s3.sse.type";
     // base64-encoded 256-bit AES key.
     public static final String AWS_S3_SSE_KEY = "aws.s3.sse.customer_key";

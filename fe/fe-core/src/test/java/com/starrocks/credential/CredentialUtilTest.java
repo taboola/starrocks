@@ -102,6 +102,14 @@ public class CredentialUtilTest {
     }
 
     @Test
+    public void testMaskPrefixedAwsSseCustomerKey() {
+        Map<String, String> properties = new HashMap<>();
+        properties.put("iceberg.catalog.aws.s3.sse.customer_key", "0123456789abcdef0123456789abcdef");
+        CredentialUtil.maskCredential(properties);
+        Assertions.assertEquals("01******ef", properties.get("iceberg.catalog.aws.s3.sse.customer_key"));
+    }
+
+    @Test
     public void testMaskS3FileIOSessionCredentials() {
         Map<String, String> properties = new HashMap<>();
         properties.put("s3.secret-access-key", "fake-secret-value");

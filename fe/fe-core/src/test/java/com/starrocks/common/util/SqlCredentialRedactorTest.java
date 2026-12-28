@@ -282,6 +282,18 @@ public class SqlCredentialRedactorTest {
     }
 
     @Test
+    public void testRedactPrefixedAwsSseCustomerKey() {
+        String sql = "CREATE EXTERNAL CATALOG ice PROPERTIES (\n" +
+                "    \"type\" = \"iceberg\",\n" +
+                "    \"iceberg.catalog.aws.s3.sse.customer_key\" = \"MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=\"\n" +
+                ")";
+
+        String redacted = SqlCredentialRedactor.redact(sql);
+        Assertions.assertFalse(redacted.contains("MDEyMzQ1Njc4OWFiY2RlZj"), redacted);
+        Assertions.assertTrue(redacted.contains("***"), redacted);
+    }
+
+    @Test
     public void testNullAndEmptySql() {
         Assertions.assertNull(SqlCredentialRedactor.redact(null));
         Assertions.assertEquals("", SqlCredentialRedactor.redact(""));

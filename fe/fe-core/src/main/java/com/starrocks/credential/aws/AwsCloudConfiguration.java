@@ -27,7 +27,7 @@ import org.apache.hadoop.fs.s3a.S3AFileSystem;
 
 import java.util.Map;
 
-public class AwsCloudConfiguration extends CloudConfiguration {
+public class AwsCloudConfiguration extends CloudConfiguration implements Cloneable {
 
     private static final int DEFAULT_NUM_OF_PARTITIONED_PREFIX = 256;
 
@@ -142,11 +142,31 @@ public class AwsCloudConfiguration extends CloudConfiguration {
             enablePathStyleAccess = Boolean.parseBoolean(
                 properties.get(CloudConfigurationConstants.AWS_S3_ENABLE_PATH_STYLE_ACCESS));
         }
+        loadSseCFields(properties);
+    }
+
+    // A copy, because the catalog's configuration is shared by all its tables.
+    public AwsCloudConfiguration withSseC(Map<String, String> sseProperties) {
+        try {
+            AwsCloudConfiguration copy = (AwsCloudConfiguration) super.clone();
+            copy.loadSseCFields(sseProperties);
+            return copy;
+        } catch (CloneNotSupportedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private void loadSseCFields(Map<String, String> properties) {
         // Rejects a bad key, a mismatched MD5 and a non-TLS connection.
         sseCKeyMd5 = AwsSseCUtil.validateAndGetKeyMd5(properties);
         enableSseC = AwsSseCUtil.isSseCEnabled(properties);
+        sseCKey = null;
         if (enableSseC) {
-            AwsSseCUtil.validateSseCTls(properties);
+            // Not from the properties, which may hold the SSE-C settings only.
+            AwsSseCUtil.validateSseCTls(Map.of(
+                    CloudConfigurationConstants.AWS_S3_SSE_TYPE, CloudConfigurationConstants.AWS_S3_SSE_TYPE_SSE_C,
+                    CloudConfigurationConstants.AWS_S3_ENABLE_SSL, String.valueOf(enableSSL),
+                    CloudConfigurationConstants.AWS_S3_ENDPOINT, awsCloudCredential.getEndpoint()));
             sseCKey = AwsSseCUtil.canonicalizeKey(properties.get(CloudConfigurationConstants.AWS_S3_SSE_KEY));
         }
     }

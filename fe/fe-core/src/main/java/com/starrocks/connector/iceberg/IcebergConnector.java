@@ -129,6 +129,14 @@ public class IcebergConnector implements Connector {
 
     // Without an aws.s3 authentication method (e.g. REST vended credentials) the AWS loader, which validates SSE-C, is skipped.
     private static void validateSseC(Map<String, String> properties) {
+        // The FE never reads these, and BE gets them only with vended access.
+        String prefixedSse = ICEBERG_CUSTOM_PROPERTIES_PREFIX + CloudConfigurationConstants.AWS_S3_SSE_PREFIX;
+        for (String key : properties.keySet()) {
+            if (key.regionMatches(true, 0, prefixedSse, 0, prefixedSse.length())) {
+                throw new StarRocksConnectorException("Property '%s' is not supported; set it without the '%s' prefix.",
+                        key, ICEBERG_CUSTOM_PROPERTIES_PREFIX);
+            }
+        }
         AwsSseCUtil.validateAndGetKeyMd5(properties);
         if (AwsSseCUtil.isSseCEnabled(properties)) {
             checkNoNativeSseConflict(properties);
@@ -141,6 +149,11 @@ public class IcebergConnector implements Connector {
                     AwsSseCUtil.validateSseCTls(overridden);
                 }
             });
+        } else if (IcebergUtil.catalogPropertiesRequestSseC(properties)) {
+            throw new StarRocksConnectorException("Iceberg's '%s' = '%s' is not supported; set %s = %s and %s instead.",
+                    S3FileIOProperties.SSE_TYPE, S3FileIOProperties.SSE_TYPE_CUSTOM,
+                    CloudConfigurationConstants.AWS_S3_SSE_TYPE, CloudConfigurationConstants.AWS_S3_SSE_TYPE_SSE_C,
+                    CloudConfigurationConstants.AWS_S3_SSE_KEY);
         }
     }
 

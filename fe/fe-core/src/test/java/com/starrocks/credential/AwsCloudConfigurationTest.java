@@ -15,6 +15,7 @@
 package com.starrocks.credential;
 
 import com.staros.proto.FileStoreInfo;
+import com.starrocks.connector.hadoop.HadoopExt;
 import com.starrocks.connector.share.credential.AwsSseCUtil;
 import com.starrocks.credential.aws.AwsCloudConfiguration;
 import com.starrocks.credential.aws.AwsCloudCredential;
@@ -463,6 +464,76 @@ public class AwsCloudConfigurationTest {
         Assertions.assertTrue(e.getMessage().startsWith("Invalid SSE-C settings in the table's s3.sse.* properties: "),
                 e.getMessage());
         Assertions.assertNotNull(e.getCause());
+    }
+
+    @Test
+    public void testWithTableSseCKeepsEverythingButSseC() {
+        for (String pathStyle : new String[] {null, "true", "false"}) {
+            Map<String, String> properties = new HashMap<>();
+            properties.put("aws.s3.access_key", "ak");
+            properties.put("aws.s3.secret_key", "sk");
+            properties.put("aws.s3.iam_role_arn", "arn:aws:iam::123456789012:role/reader");
+            properties.put("aws.s3.external_id", "external");
+            properties.put("aws.s3.sts.region", "us-west-2");
+            properties.put("aws.s3.sts.endpoint", "https://sts.example");
+            properties.put("aws.s3.region", "us-west-2");
+            properties.put("aws.s3.endpoint", "https://minio.example:9000");
+            properties.put("aws.s3.enable_partitioned_prefix", "true");
+            properties.put(HadoopExt.HADOOP_CONFIG_RESOURCES, "core-site.xml");
+            properties.put(HadoopExt.HADOOP_RUNTIME_JARS, "runtime.jar");
+            properties.put(HadoopExt.HADOOP_USERNAME, "reader");
+            if (pathStyle != null) {
+                properties.put("aws.s3.enable_path_style_access", pathStyle);
+            }
+            CloudConfiguration copy = CloudConfigurationFactory.withTableSseC(
+                    CloudConfigurationFactory.buildCloudConfigurationForStorage(properties),
+                    tableSseC(OTHER_SSE_C_KEY));
+
+            properties.put("aws.s3.sse.type", "sse-c");
+            properties.put("aws.s3.sse.customer_key", OTHER_SSE_C_KEY);
+            CloudConfiguration expected = CloudConfigurationFactory.buildCloudConfigurationForStorage(properties);
+            Assertions.assertEquals(thriftProperties(expected), thriftProperties(copy));
+            Assertions.assertEquals(expected.toFileStoreInfo(), copy.toFileStoreInfo());
+            Assertions.assertEquals(expected.toConfString(), copy.toConfString());
+            Assertions.assertTrue(copy.toConfString().contains(
+                    "sseCKeyMd5='" + AwsSseCUtil.computeMd5(Base64.getDecoder().decode(OTHER_SSE_C_KEY)) + "'"));
+        }
+    }
+
+    @Test
+    public void testWithTableSseCReturnsTheSameObject() {
+        CloudConfiguration awsConfiguration = buildSseCWithStaticCreds(VALID_SSE_C_KEY);
+        Assertions.assertSame(awsConfiguration,
+                CloudConfigurationFactory.withTableSseC(awsConfiguration, Map.of()));
+
+        CloudConfiguration defaultConfiguration = CloudConfigurationFactory.buildCloudConfigurationForStorage(Map.of());
+        Assertions.assertSame(defaultConfiguration,
+                CloudConfigurationFactory.withTableSseC(defaultConfiguration, tableSseC(VALID_SSE_C_KEY)));
+    }
+
+    @Test
+    public void testWithTableSseCRejectedWhenSslIsDisabled() {
+        CloudConfiguration configuration = CloudConfigurationFactory.buildCloudConfigurationForStorage(Map.of(
+                "aws.s3.access_key", "ak",
+                "aws.s3.secret_key", "sk",
+                "aws.s3.enable_ssl", "false"));
+
+        IllegalArgumentException e = Assertions.assertThrows(IllegalArgumentException.class,
+                () -> CloudConfigurationFactory.withTableSseC(configuration, tableSseC(VALID_SSE_C_KEY)));
+        Assertions.assertTrue(e.getMessage().startsWith("Invalid SSE-C settings in the table's s3.sse.* properties: "),
+                e.getMessage());
+        Assertions.assertTrue(e.getMessage().contains("aws.s3.enable_ssl"), e.getMessage());
+    }
+
+    private static Map<String, String> tableSseC(String key) {
+        return Map.of(S3FileIOProperties.SSE_TYPE, S3FileIOProperties.SSE_TYPE_CUSTOM,
+                S3FileIOProperties.SSE_KEY, key);
+    }
+
+    private static Map<String, String> thriftProperties(CloudConfiguration cloudConfiguration) {
+        TCloudConfiguration tCloudConfiguration = new TCloudConfiguration();
+        cloudConfiguration.toThrift(tCloudConfiguration);
+        return tCloudConfiguration.getCloud_properties();
     }
 
     private static Map<String, String> vendedThriftProperties(Map<String, String> sseProperties) {

@@ -87,7 +87,12 @@ public class LazyConnector implements Connector {
 
     @Override
     public boolean supportMemoryTrack() {
-        initIfNeeded();
+        try {
+            initIfNeeded();
+        } catch (StarRocksConnectorException e) {
+            // One broken catalog must not stop the memory tracking of the others.
+            return false;
+        }
         return delegate.supportMemoryTrack();
     }
 

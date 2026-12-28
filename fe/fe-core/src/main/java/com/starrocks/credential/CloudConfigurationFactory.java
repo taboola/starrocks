@@ -18,6 +18,7 @@ import com.google.common.collect.ImmutableList;
 import com.starrocks.common.StarRocksException;
 import com.starrocks.connector.share.credential.CloudConfigurationConstants;
 import com.starrocks.credential.aliyun.AliyunCloudConfigurationProvider;
+import com.starrocks.credential.aws.AwsCloudConfiguration;
 import com.starrocks.credential.aws.AwsCloudConfigurationProvider;
 import com.starrocks.credential.aws.AwsCloudCredential;
 import com.starrocks.credential.azure.AzureCloudConfigurationProvider;
@@ -141,9 +142,13 @@ public class CloudConfigurationFactory {
             if (!isNativeCustomSseType(properties.get(S3FileIOProperties.SSE_TYPE))) {
                 throw e;
             }
-            throw new IllegalArgumentException(
-                    "Invalid SSE-C settings in the table's s3.sse.* properties: " + e.getMessage(), e);
+            throw invalidTableSseC(e);
         }
+    }
+
+    private static IllegalArgumentException invalidTableSseC(IllegalArgumentException cause) {
+        return new IllegalArgumentException(
+                "Invalid SSE-C settings in the table's s3.sse.* properties: " + cause.getMessage(), cause);
     }
 
     // s3.sse.type, which the FE's S3FileIO follows, takes precedence over aws.s3.sse.*, so BE uses the same key.
@@ -163,6 +168,22 @@ public class CloudConfigurationFactory {
                     target, CloudConfigurationConstants.AWS_S3_SSE_KEY);
             putIfPresent(source, CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5,
                     target, CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5);
+        }
+    }
+
+    // The FE reads a table with the s3.sse.* of its FileIO, so when those are set BE takes SSE-C from them only.
+    public static CloudConfiguration withTableSseC(CloudConfiguration configuration,
+                                                   Map<String, String> tableProperties) {
+        if (!tableProperties.containsKey(S3FileIOProperties.SSE_TYPE)
+                || !(configuration instanceof AwsCloudConfiguration)) {
+            return configuration;
+        }
+        Map<String, String> sseProperties = new HashMap<>();
+        copySseCProperties(tableProperties, sseProperties);
+        try {
+            return ((AwsCloudConfiguration) configuration).withSseC(sseProperties);
+        } catch (IllegalArgumentException e) {
+            throw invalidTableSseC(e);
         }
     }
 

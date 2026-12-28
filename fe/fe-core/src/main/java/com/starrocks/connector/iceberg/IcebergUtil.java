@@ -278,9 +278,10 @@ public final class IcebergUtil {
         Preconditions.checkState(connector != null,
                 String.format("connector of catalog %s should not be null", catalogName));
 
+        Map<String, String> tableProperties = icebergTable.getNativeTable().io().properties();
         // Try to get vended credentials from loadTable response
         CloudConfiguration vendedCredentialsCloudConfiguration = CloudConfigurationFactory.
-                buildCloudConfigurationForVendedCredentials(icebergTable.getNativeTable().io().properties(),
+                buildCloudConfigurationForVendedCredentials(tableProperties,
                         icebergTable.getNativeTable().location());
         if (vendedCredentialsCloudConfiguration.getCloudType() != CloudType.DEFAULT) {
             return vendedCredentialsCloudConfiguration;
@@ -292,14 +293,14 @@ public final class IcebergUtil {
                 buildCloudConfigurationForVendedCredentials(connector.getMetadata().getCatalogProperties(),
                         icebergTable.getNativeTable().location());
         if (catalogConfigCloudConfiguration.getCloudType() != CloudType.DEFAULT) {
-            return catalogConfigCloudConfiguration;
+            return CloudConfigurationFactory.withTableSseC(catalogConfigCloudConfiguration, tableProperties);
         }
 
         // Fall back to user-provided catalog credentials
         CloudConfiguration cloudConfiguration = connector.getMetadata().getCloudConfiguration();
         Preconditions.checkState(cloudConfiguration != null,
                 String.format("cloudConfiguration of catalog %s should not be null", catalogName));
-        return cloudConfiguration;
+        return CloudConfigurationFactory.withTableSseC(cloudConfiguration, tableProperties);
     }
 
     // True for aws.s3.sse.type = sse-c or s3.sse.type = custom. Native catalogs lower-case iceberg.catalog.* keys,

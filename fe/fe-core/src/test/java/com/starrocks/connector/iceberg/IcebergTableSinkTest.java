@@ -45,6 +45,10 @@ public class IcebergTableSinkTest {
 
     private static final String SSE_C_KEY =
             Base64.getEncoder().encodeToString("0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.UTF_8));
+    private static final String OTHER_SSE_C_KEY =
+            Base64.getEncoder().encodeToString("abcdef0123456789abcdef0123456789".getBytes(StandardCharsets.UTF_8));
+    private static final Map<String, String> STATIC_PROPERTIES =
+            Map.of("aws.s3.access_key", "ak", "aws.s3.secret_key", "sk");
     private static final Map<String, String> SSE_C_PROPERTIES =
             Map.of("aws.s3.sse.type", "sse-c", "aws.s3.sse.customer_key", SSE_C_KEY);
     private static final Map<String, String> SESSION_PROPERTIES = Map.of(
@@ -154,12 +158,185 @@ public class IcebergTableSinkTest {
         Map<String, String> catalogProperties = new HashMap<>(SSE_C_PROPERTIES);
         catalogProperties.put("aws.s3.access_key", "ak");
         catalogProperties.put("aws.s3.secret_key", "sk");
-        CloudConfiguration catalogConfiguration = mockCatalog(catalogProperties,
-                IcebergConnector.withIcebergSseProperties(catalogProperties), Map.of());
+        mockCatalog(catalogProperties, IcebergConnector.withIcebergSseProperties(catalogProperties), Map.of());
+
+        assertSseCWithKey("ak", IcebergUtil.getVendedCloudConfiguration("catalog", icebergTable));
+    }
+
+    // A REST server can send the key only in a table's FileIO properties, without session credentials.
+    @Test
+    public void testTableSseCKeyWithStaticKeys() {
+        CloudConfiguration catalogConfiguration = mockCatalog(STATIC_PROPERTIES, tableSseC(SSE_C_KEY), Map.of());
+
+        assertSseCWithKey("ak", IcebergUtil.getVendedCloudConfiguration("catalog", icebergTable));
+        // The catalog's configuration is shared by all its tables.
+        Assertions.assertFalse(thriftProperties(catalogConfiguration).containsKey("aws.s3.sse.type"));
+    }
+
+    @Test
+    public void testTableSseCKeyWithInstanceProfile() {
+        mockCatalog(Map.of("aws.s3.use_instance_profile", "true"), tableSseC(SSE_C_KEY), Map.of());
+
+        Map<String, String> readProperties = thriftProperties(
+                IcebergUtil.getVendedCloudConfiguration("catalog", icebergTable));
+        Assertions.assertEquals("true", readProperties.get("aws.s3.use_instance_profile"));
+        Assertions.assertEquals(SSE_C_KEY, readProperties.get("aws.s3.sse.customer_key"));
+    }
+
+    @Test
+    public void testTableSseCKeyWinsOverCatalogKey() {
+        Map<String, String> catalogProperties = new HashMap<>(SSE_C_PROPERTIES);
+        catalogProperties.putAll(STATIC_PROPERTIES);
+        Map<String, String> ioProperties =
+                new HashMap<>(IcebergConnector.withIcebergSseProperties(catalogProperties));
+        ioProperties.putAll(tableSseC(OTHER_SSE_C_KEY));
+        CloudConfiguration catalogConfiguration = mockCatalog(catalogProperties, ioProperties, Map.of());
+        Map<String, String> catalogThrift = thriftProperties(catalogConfiguration);
+        String catalogConfString = catalogConfiguration.toConfString();
+
+        assertSseCWithKey("ak", OTHER_SSE_C_KEY, IcebergUtil.getVendedCloudConfiguration("catalog", icebergTable));
+        Assertions.assertEquals(catalogThrift, thriftProperties(catalogConfiguration));
+        Assertions.assertEquals(catalogConfString, catalogConfiguration.toConfString());
+    }
+
+    @Test
+    public void testTableSseNoneDropsCatalogSseC() {
+        Map<String, String> catalogProperties = new HashMap<>(SSE_C_PROPERTIES);
+        catalogProperties.putAll(STATIC_PROPERTIES);
+        Map<String, String> ioProperties =
+                new HashMap<>(IcebergConnector.withIcebergSseProperties(catalogProperties));
+        ioProperties.put(S3FileIOProperties.SSE_TYPE, S3FileIOProperties.SSE_TYPE_NONE);
+        CloudConfiguration catalogConfiguration = mockCatalog(catalogProperties, ioProperties, Map.of());
+        Map<String, String> catalogThrift = thriftProperties(catalogConfiguration);
+        String catalogConfString = catalogConfiguration.toConfString();
+
+        Map<String, String> readProperties = thriftProperties(
+                IcebergUtil.getVendedCloudConfiguration("catalog", icebergTable));
+        Assertions.assertEquals("ak", readProperties.get("aws.s3.access_key"));
+        Assertions.assertFalse(readProperties.containsKey("aws.s3.sse.type"));
+        assertWriteRejected();
+        Assertions.assertEquals(catalogThrift, thriftProperties(catalogConfiguration));
+        Assertions.assertEquals(catalogConfString, catalogConfiguration.toConfString());
+    }
+
+    @Test
+    public void testTableWithoutSseTypeKeepsCatalogConfiguration() {
+        Map<String, String> catalogProperties = new HashMap<>(SSE_C_PROPERTIES);
+        catalogProperties.putAll(STATIC_PROPERTIES);
+        CloudConfiguration catalogConfiguration = mockCatalog(catalogProperties, Map.of(), Map.of());
+
+        Assertions.assertSame(catalogConfiguration,
+                IcebergUtil.getVendedCloudConfiguration("catalog", icebergTable));
+    }
+
+    @Test
+    public void testTableSseCKeyWinsOverServerConfigKey() {
+        Map<String, String> serverProperties =
+                new HashMap<>(IcebergConnector.withIcebergSseProperties(SSE_C_PROPERTIES));
+        serverProperties.putAll(SESSION_PROPERTIES);
+        mockCatalog(Map.of(), tableSseC(OTHER_SSE_C_KEY), serverProperties);
+
+        assertSseCWithKey("session-ak", OTHER_SSE_C_KEY,
+                IcebergUtil.getVendedCloudConfiguration("catalog", icebergTable));
+    }
+
+    @Test
+    public void testTableSseCKeyRejectedOnPlaintextEndpoint() {
+        Map<String, String> catalogProperties = new HashMap<>(STATIC_PROPERTIES);
+        catalogProperties.put("aws.s3.endpoint", "http://minio.example:9000");
+        mockCatalog(catalogProperties, tableSseC(SSE_C_KEY), Map.of());
+
+        assertPlaintextTableSseCRejected();
+    }
+
+    @Test
+    public void testTableSseCKeyRejectedOnPlaintextServerEndpoint() {
+        Map<String, String> serverProperties = new HashMap<>(SESSION_PROPERTIES);
+        serverProperties.put("aws.s3.endpoint", "http://minio.example:9000");
+        mockCatalog(Map.of(), tableSseC(SSE_C_KEY), serverProperties);
+
+        assertPlaintextTableSseCRejected();
+    }
+
+    // ALTER CATALOG can replace the stored properties while a query still holds the previous connector.
+    @Test
+    public void testTableSseCKeyKeepsCapturedConfiguration() {
+        Map<String, String> capturedProperties = new HashMap<>(STATIC_PROPERTIES);
+        capturedProperties.put("aws.s3.region", "us-west-2");
+        capturedProperties.put("aws.s3.endpoint", "https://old.example:9000");
+        capturedProperties.put("aws.s3.iam_role_arn", "arn:aws:iam::123456789012:role/old");
+        mockCatalog(capturedProperties, tableSseC(SSE_C_KEY), Map.of());
+        new Expectations() {
+            {
+                catalog.getConfig();
+                result = Map.of("aws.s3.access_key", "new-ak", "aws.s3.secret_key", "new-sk",
+                        "aws.s3.region", "eu-west-1", "aws.s3.endpoint", "https://new.example:9000",
+                        "aws.s3.iam_role_arn", "arn:aws:iam::123456789012:role/new");
+                minTimes = 0;
+            }
+        };
+
+        CloudConfiguration cloudConfiguration = IcebergUtil.getVendedCloudConfiguration("catalog", icebergTable);
+        assertSseCWithKey("ak", cloudConfiguration);
+        Map<String, String> readProperties = thriftProperties(cloudConfiguration);
+        Assertions.assertEquals("us-west-2", readProperties.get("aws.s3.region"));
+        Assertions.assertEquals("https://old.example:9000", readProperties.get("aws.s3.endpoint"));
+        Assertions.assertEquals("arn:aws:iam::123456789012:role/old", readProperties.get("aws.s3.iam_role_arn"));
+    }
+
+    @Test
+    public void testTableSseCKeyWithoutCatalogEntry() {
+        mockCatalog(STATIC_PROPERTIES, tableSseC(SSE_C_KEY), Map.of());
+        new Expectations() {
+            {
+                catalogMgr.getCatalogByName("catalog");
+                result = null;
+                minTimes = 0;
+            }
+        };
+
+        assertSseCWithKey("ak", IcebergUtil.getVendedCloudConfiguration("catalog", icebergTable));
+    }
+
+    @Test
+    public void testTableSseCWithoutAwsAuthenticationKeepsDefaultConfiguration() {
+        CloudConfiguration catalogConfiguration = mockCatalog(Map.of(), tableSseC("c2hvcnQ="), Map.of());
 
         CloudConfiguration cloudConfiguration = IcebergUtil.getVendedCloudConfiguration("catalog", icebergTable);
         Assertions.assertSame(catalogConfiguration, cloudConfiguration);
-        assertSseCWithKey("ak", cloudConfiguration);
+        Assertions.assertEquals(CloudType.DEFAULT, cloudConfiguration.getCloudType());
+    }
+
+    @Test
+    public void testInvalidTableSseCKeyWithStaticKeys() {
+        Map<String, String> ioProperties = tableSseC("c2hvcnQ=");
+        mockCatalog(STATIC_PROPERTIES, ioProperties, Map.of());
+
+        assertInvalidTableSseC(ioProperties);
+    }
+
+    @Test
+    public void testInvalidTableSseCKeyWithServerConfig() {
+        Map<String, String> ioProperties = tableSseC("c2hvcnQ=");
+        mockCatalog(Map.of(), ioProperties, SESSION_PROPERTIES);
+
+        assertInvalidTableSseC(ioProperties);
+    }
+
+    @Test
+    public void testMismatchedTableSseCMd5WithStaticKeys() {
+        Map<String, String> ioProperties = mismatchedTableSseC();
+        mockCatalog(STATIC_PROPERTIES, ioProperties, Map.of());
+
+        assertInvalidTableSseC(ioProperties);
+    }
+
+    @Test
+    public void testMismatchedTableSseCMd5WithServerConfig() {
+        Map<String, String> ioProperties = mismatchedTableSseC();
+        mockCatalog(Map.of(), ioProperties, SESSION_PROPERTIES);
+
+        assertInvalidTableSseC(ioProperties);
     }
 
     @Test
@@ -242,12 +419,45 @@ public class IcebergTableSinkTest {
         Assertions.assertTrue(e.getMessage().contains("SSE-C"), e.getMessage());
     }
 
+    private void assertPlaintextTableSseCRejected() {
+        IllegalArgumentException e = Assertions.assertThrows(IllegalArgumentException.class,
+                () -> IcebergUtil.getVendedCloudConfiguration("catalog", icebergTable));
+        Assertions.assertTrue(e.getMessage().startsWith("Invalid SSE-C settings in the table's s3.sse.* properties: "),
+                e.getMessage());
+        Assertions.assertTrue(e.getMessage().contains("requires TLS"), e.getMessage());
+    }
+
+    private void assertInvalidTableSseC(Map<String, String> ioProperties) {
+        IllegalArgumentException e = Assertions.assertThrows(IllegalArgumentException.class,
+                () -> IcebergUtil.getVendedCloudConfiguration("catalog", icebergTable));
+        Assertions.assertTrue(e.getMessage().startsWith("Invalid SSE-C settings in the table's s3.sse.* properties: "),
+                e.getMessage());
+        Assertions.assertFalse(e.getMessage().contains(ioProperties.get(S3FileIOProperties.SSE_KEY)), e.getMessage());
+        Assertions.assertFalse(e.getMessage().contains(ioProperties.get(S3FileIOProperties.SSE_MD5)), e.getMessage());
+    }
+
+    private static Map<String, String> mismatchedTableSseC() {
+        Map<String, String> properties = new HashMap<>(tableSseC(SSE_C_KEY));
+        properties.put(S3FileIOProperties.SSE_MD5, tableSseC(OTHER_SSE_C_KEY).get(S3FileIOProperties.SSE_MD5));
+        return properties;
+    }
+
+    private static Map<String, String> tableSseC(String key) {
+        return Map.of(S3FileIOProperties.SSE_TYPE, S3FileIOProperties.SSE_TYPE_CUSTOM,
+                S3FileIOProperties.SSE_KEY, key,
+                S3FileIOProperties.SSE_MD5, AwsSseCUtil.computeMd5(Base64.getDecoder().decode(key)));
+    }
+
     private static void assertSseCWithKey(String accessKey, CloudConfiguration cloudConfiguration) {
+        assertSseCWithKey(accessKey, SSE_C_KEY, cloudConfiguration);
+    }
+
+    private static void assertSseCWithKey(String accessKey, String sseCKey, CloudConfiguration cloudConfiguration) {
         Map<String, String> properties = thriftProperties(cloudConfiguration);
         Assertions.assertEquals(accessKey, properties.get("aws.s3.access_key"));
         Assertions.assertEquals("sse-c", properties.get("aws.s3.sse.type"));
-        Assertions.assertEquals(SSE_C_KEY, properties.get("aws.s3.sse.customer_key"));
-        Assertions.assertEquals(AwsSseCUtil.computeMd5(Base64.getDecoder().decode(SSE_C_KEY)),
+        Assertions.assertEquals(sseCKey, properties.get("aws.s3.sse.customer_key"));
+        Assertions.assertEquals(AwsSseCUtil.computeMd5(Base64.getDecoder().decode(sseCKey)),
                 properties.get("aws.s3.sse.customer_key_md5"));
     }
 

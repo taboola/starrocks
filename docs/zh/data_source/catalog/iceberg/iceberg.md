@@ -600,6 +600,7 @@ AWS S3 的 `StorageCredentialParams`：
 
 :::note
 
+- SSE-C 只能通过 `aws.s3.sse.*` 配置。如果 Catalog 设置了 Iceberg 自带的 `s3.sse.type = custom`（无论是否带 `iceberg.catalog.` 前缀），或任何 `iceberg.catalog.aws.s3.sse.*` 属性，该 Catalog 会被拒绝。由于 `ALTER CATALOG` 无法删除旧属性，已经使用上述写法的 Catalog 必须先删除，再改用 `aws.s3.sse.*` 重新创建。请先记录该 Catalog 已授予的权限：这些权限不会带到新的 Catalog。REST 服务端针对某个表下发的 `s3.sse.*` 设置仍受支持，BE 使用与 FE 相同的密钥。
 - 只有在同时存在 AWS 凭证配置时，BE 才会收到客户密钥。因此，SSE-C Catalog 需要由 REST Catalog 下发的 S3 Vended Credential，或在 Catalog 中显式指定一种 `aws.s3` 认证方式，例如使用 AWS 默认凭证链的 `aws.s3.use_aws_sdk_default_behavior = true`。两者都没有时，元数据可以读取，但数据读取会失败。
 - `aws.s3.sse.*` 由通用的 AWS 凭证加载器解析，因此 SSE-C 同样会对其他基于 S3 的 Catalog（Hive、Hudi、Delta Lake）以及读取相同对象的 `FILES()` 和 broker load 生效。对于这些场景，读取可以成功，但写入会在 BE 失败，且没有 FE 预检查。
 - SSE-C 由原生 S3 reader 应用。`libhdfs` 回退路径（`fallback_to_hadoop_fs_list` 包含 `s3://` 或 `s3a://`）不会发送 SSE-C 请求头，因此经由该路径的读取会失败。
