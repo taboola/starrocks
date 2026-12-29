@@ -20,6 +20,7 @@ import com.starrocks.catalog.TableFunctionTable;
 import com.starrocks.common.FeConstants;
 import com.starrocks.planner.OlapTableSink;
 import com.starrocks.planner.PlanFragment;
+import com.starrocks.qe.ConnectContext;
 import com.starrocks.sql.analyzer.Analyzer;
 import com.starrocks.sql.analyzer.AnalyzerUtils;
 import com.starrocks.sql.analyzer.PlannerMetaLocker;
@@ -38,6 +39,7 @@ import com.starrocks.sql.ast.StatementBase;
 import com.starrocks.sql.ast.SubqueryRelation;
 import com.starrocks.sql.ast.ValuesRelation;
 import com.starrocks.sql.common.StarRocksPlannerException;
+import com.starrocks.sql.parser.SqlParser;
 import com.starrocks.sql.plan.ExecPlan;
 import com.starrocks.sql.plan.PlanFragmentBuilder;
 import com.starrocks.sql.plan.PlanTestBase;
@@ -46,6 +48,8 @@ import com.starrocks.thrift.TResultSinkType;
 import com.starrocks.type.IntegerType;
 import com.starrocks.utframe.StarRocksAssert;
 import com.starrocks.utframe.UtFrameUtils;
+import mockit.Mock;
+import mockit.MockUp;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -58,11 +62,14 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
+import static com.starrocks.qe.StatementCredentialMaskingTest.FILES_QUERY;
+import static com.starrocks.qe.StatementCredentialMaskingTest.captureLogs;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -629,5 +636,21 @@ class StatementPlannerTest extends PlanTestBase {
                         any(OlapTable.class), anyLong()), Mockito.atLeast(tableCount * 2));
             }
         }
+    }
+
+    @Test
+    public void testOutOfMemoryWarningHasNoStatement() throws Throwable {
+        StatementBase statement = SqlParser.parse(FILES_QUERY, connectContext.getSessionVariable()).get(0);
+        OutOfMemoryError failure = new OutOfMemoryError("mock");
+        new MockUp<Analyzer>() {
+            @Mock
+            public void analyze(StatementBase stmt, ConnectContext context) {
+                throw failure;
+            }
+        };
+        List<String> messages = captureLogs(() -> assertSame(failure,
+                        assertThrows(OutOfMemoryError.class, () -> StatementPlanner.plan(statement, connectContext))),
+                StatementPlanner.class);
+        assertEquals(List.of("planner out of memory"), messages);
     }
 }

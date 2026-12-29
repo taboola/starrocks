@@ -313,7 +313,8 @@ public class ExecuteExceptionHandler {
         if (context.retryTime == 0) {
             LOG.warn("Query cancelled by crash of backends or RpcException, [QueryId={}] [SQL={}]",
                     DebugUtil.printId(connectContext.getExecutionId()),
-                    context.parsedStmt.getOrigStmt() == null ? "" : context.parsedStmt.getOrigStmt().originStmt,
+                    SqlCredentialRedactor.redact(
+                            context.parsedStmt.getOrigStmt() == null ? "" : context.parsedStmt.getOrigStmt().originStmt),
                     e);
             logFailedQueryPlan(context.execPlan, connectContext,
                     context.parsedStmt.getOrigStmt(), e.getMessage(), QueryState.ErrType.INTERNAL_ERR);
@@ -331,8 +332,8 @@ public class ExecuteExceptionHandler {
                 ConnectContext connectContext = context.connectContext;
                 LOG.debug("encounter exception when retry, [QueryId={}] [SQL={}], ",
                         DebugUtil.printId(connectContext.getExecutionId()),
-                        context.parsedStmt.getOrigStmt() == null ? "" :
-                                context.parsedStmt.getOrigStmt().originStmt,
+                        SqlCredentialRedactor.redact(context.parsedStmt.getOrigStmt() == null ? "" :
+                                context.parsedStmt.getOrigStmt().originStmt),
                         e1);
             }
             throw e;

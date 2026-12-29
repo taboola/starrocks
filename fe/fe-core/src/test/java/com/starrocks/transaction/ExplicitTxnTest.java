@@ -36,6 +36,7 @@ import com.starrocks.persist.EditLog;
 import com.starrocks.qe.ConnectContext;
 import com.starrocks.qe.ConnectProcessor;
 import com.starrocks.qe.DefaultCoordinator;
+import com.starrocks.qe.QeProcessorImpl;
 import com.starrocks.rpc.RpcException;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.service.FrontendOptions;
@@ -62,6 +63,8 @@ import mockit.MockUp;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -81,7 +84,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
+import static com.starrocks.qe.StatementCredentialMaskingTest.captureLogs;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyShort;
 import static org.mockito.Mockito.doNothing;
@@ -1593,6 +1598,63 @@ public class ExplicitTxnTest {
             }
         } finally {
             executor.shutdownNow();
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("com.starrocks.qe.StatementCredentialMaskingTest#shownStatements")
+    public void testLoadShowsMaskedStatement(String query, String shownQuery) throws Throwable {
+        AtomicReference<String> registeredSql = new AtomicReference<>();
+        new MockUp<QeProcessorImpl>() {
+            @Mock
+            public void registerQuery(TUniqueId queryId, QeProcessorImpl.QueryInfo info) {
+                registeredSql.set(info.getSql());
+            }
+        };
+        // The coordinator does not finish and reports a lost backend, which logs the statement.
+        new MockUp<DefaultCoordinator>() {
+            @Mock
+            public void exec() {
+            }
+
+            @Mock
+            public boolean join(int timeoutSecond) {
+                return false;
+            }
+
+            @Mock
+            public boolean isDone() {
+                return false;
+            }
+
+            @Mock
+            public boolean checkBackendState() {
+                return false;
+            }
+        };
+        ConnectContext context = new ConnectContext();
+        context.setThreadLocalInfo();
+        context.setGlobalStateMgr(GlobalStateMgr.getCurrentState());
+        context.setQualifiedUser("u1");
+        context.setCurrentUserIdentity(new UserIdentity("u1", "%"));
+        context.setExecutionId(new TUniqueId(7, 7));
+        Database database = GlobalStateMgr.getCurrentState().getLocalMetastore().getDb("db1");
+        OlapTable olapTable = (OlapTable) GlobalStateMgr.getCurrentState().getLocalMetastore().getTable("db1", "tbl1");
+        TransactionStmtExecutor.beginStmt(context, new BeginStmt(NodePosition.ZERO));
+        String sql = "insert into db1.tbl1 values(1,2,3)";
+        DmlStmt stmt = (DmlStmt) SqlParser.parseSingleStatement(sql, context.getSessionVariable().getSqlMode());
+        Analyzer.analyze(stmt, context);
+
+        try {
+            List<String> messages = captureLogs(() -> TransactionStmtExecutor.loadData(database, olapTable,
+                            new ExecPlan(), stmt, new OriginStatement("insert into db1.tbl1 " + query, 0), context),
+                    TransactionStmtExecutor.class);
+            Assertions.assertEquals("insert into db1.tbl1 " + shownQuery, registeredSql.get());
+            Assertions.assertTrue(messages.stream().anyMatch(m -> m.startsWith("Query cancelled by crash of backends")
+                    && m.contains("[SQL=insert into db1.tbl1 " + shownQuery + "]")), messages.toString());
+        } finally {
+            TransactionStmtExecutor.rollbackStmt(context, new RollbackStmt(NodePosition.ZERO));
+            ConnectContext.remove();
         }
     }
 }

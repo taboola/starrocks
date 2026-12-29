@@ -591,7 +591,7 @@ AWS S3 的 `StorageCredentialParams`：
 ###### aws.s3.sse.customer_key
 
 - 必需：否
-- 描述：用于加密对象的 base64 编码的 256 位 AES 密钥。当 `aws.s3.sse.type` 为 `sse-c` 时必需。该密钥必须与写入对象时使用的密钥一致，否则 S3 会拒绝请求。该值在 `SHOW CREATE CATALOG` 中会被脱敏。
+- 描述：用于加密对象的 base64 编码的 256 位 AES 密钥。当 `aws.s3.sse.type` 为 `sse-c` 时必需。该密钥必须与写入对象时使用的密钥一致，否则 S3 会拒绝请求。该值在 `SHOW CREATE CATALOG`、`SHOW PROCESSLIST` 和审计日志中会被脱敏。
 
 ###### aws.s3.sse.customer_key_md5
 

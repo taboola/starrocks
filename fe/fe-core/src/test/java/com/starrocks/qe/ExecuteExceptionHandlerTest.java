@@ -21,14 +21,23 @@ import com.starrocks.common.StarRocksException;
 import com.starrocks.connector.exception.RemoteFileNotFoundException;
 import com.starrocks.planner.RangeColocateUnalignedException;
 import com.starrocks.rpc.RpcException;
+import com.starrocks.sql.StatementPlanner;
 import com.starrocks.sql.ast.StatementBase;
 import com.starrocks.sql.parser.SqlParser;
 import com.starrocks.sql.plan.ConnectorPlanTestBase;
 import com.starrocks.sql.plan.ExecPlan;
 import com.starrocks.sql.plan.PlanTestBase;
+import mockit.Mock;
+import mockit.MockUp;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.List;
+
+import static com.starrocks.qe.StatementCredentialMaskingTest.captureLogs;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 public class ExecuteExceptionHandlerTest extends PlanTestBase {
@@ -142,5 +151,28 @@ public class ExecuteExceptionHandlerTest extends PlanTestBase {
         Assertions.assertThrows(IllegalStateException.class, () -> ExecuteExceptionHandler.handle(
                 new IllegalStateException("unrelated"), retryContext));
         Assertions.assertEquals(execPlan, retryContext.getExecPlan());
+    }
+
+    @ParameterizedTest
+    @MethodSource("com.starrocks.qe.StatementCredentialMaskingTest#shownStatements")
+    public void testRetryLogsMaskTheStatement(String sql, String shown) throws Throwable {
+        StatementBase statement = SqlParser.parse(sql, connectContext.getSessionVariable()).get(0);
+        new MockUp<StatementPlanner>() {
+            @Mock
+            public ExecPlan plan(StatementBase stmt, ConnectContext session) {
+                throw new IllegalStateException("mock");
+            }
+        };
+        ExecuteExceptionHandler.RetryContext retryContext =
+                new ExecuteExceptionHandler.RetryContext(0, null, connectContext, statement);
+
+        List<String> messages = captureLogs(() -> Assertions.assertThrows(RpcException.class,
+                        () -> ExecuteExceptionHandler.handle(new RpcException("mock"), retryContext)),
+                ExecuteExceptionHandler.class);
+
+        for (String line : List.of("Query cancelled by crash of backends", "encounter exception when retry")) {
+            assertTrue(messages.stream().anyMatch(m -> m.startsWith(line) && m.contains("[SQL=" + shown + "]")),
+                    messages.toString());
+        }
     }
 }

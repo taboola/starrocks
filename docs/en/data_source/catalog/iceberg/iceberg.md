@@ -552,7 +552,7 @@ If you choose AWS S3 as storage for your Iceberg cluster, take one of the follow
 ###### aws.s3.sse.customer_key
 
 - Required: No
-- Description: The base64-encoded 256-bit AES key used to encrypt the objects. Required when `aws.s3.sse.type` is `sse-c`. The same key must have been used to write the objects; otherwise S3 rejects the request. This value is masked in `SHOW CREATE CATALOG`.
+- Description: The base64-encoded 256-bit AES key used to encrypt the objects. Required when `aws.s3.sse.type` is `sse-c`. The same key must have been used to write the objects; otherwise S3 rejects the request. This value is masked in `SHOW CREATE CATALOG`, `SHOW PROCESSLIST`, and the audit log.
 
 ###### aws.s3.sse.customer_key_md5
 

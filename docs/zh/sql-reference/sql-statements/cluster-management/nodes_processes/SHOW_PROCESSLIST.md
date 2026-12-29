@@ -38,7 +38,7 @@ SHOW [FULL] PROCESSLIST
 | ConnectionStartTime | 连接开始时间。                             |
 | Time                | 操作进入当前状态以来的时间（秒）。 |
 | State               | 操作的状态。                                  |
-| Info                | 操作正在执行的命令。                 |
+| Info                | 操作正在执行的命令。密码以及可识别的凭证属性（例如 `aws.s3.secret_key`）的值会被脱敏，指定 `FULL` 时也是如此。 |
 | IsPending           | 查询是否在队列中等待。有效值：`true` 和 `false`。 |
 | Warehouse           | 执行查询的仓库名称。       |
 | CNGroup             | 运行查询的计算节点组名称。   |

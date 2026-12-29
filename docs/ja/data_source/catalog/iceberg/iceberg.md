@@ -552,7 +552,7 @@ AWS S3 用の `StorageCredentialParams`:
 ###### aws.s3.sse.customer_key
 
 - 必須: いいえ
-- 説明: オブジェクトの暗号化に使用される base64 エンコードされた 256 ビットの AES キーです。`aws.s3.sse.type` が `sse-c` の場合に必須です。オブジェクトの書き込み時に使用されたものと同じキーである必要があります。異なるキーの場合、S3 はリクエストを拒否します。この値は `SHOW CREATE CATALOG` ではマスクされます。
+- 説明: オブジェクトの暗号化に使用される base64 エンコードされた 256 ビットの AES キーです。`aws.s3.sse.type` が `sse-c` の場合に必須です。オブジェクトの書き込み時に使用されたものと同じキーである必要があります。異なるキーの場合、S3 はリクエストを拒否します。この値は `SHOW CREATE CATALOG`、`SHOW PROCESSLIST`、および監査ログではマスクされます。
 
 ###### aws.s3.sse.customer_key_md5
 

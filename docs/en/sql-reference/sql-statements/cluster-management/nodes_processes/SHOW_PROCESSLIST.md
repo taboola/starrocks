@@ -38,7 +38,7 @@ SHOW [FULL] PROCESSLIST
 | ConnectionStartTime | Time when the connection starts.                             |
 | Time                | The time (in second) since the operation has entered the current state. |
 | State               | The state of the operation.                                  |
-| Info                | The command that the operation is executing.                 |
+| Info                | The command that the operation is executing. Passwords and the values of recognized credential properties, for example `aws.s3.secret_key`, are masked, also when `FULL` is specified. |
 | IsPending           | Whether the query is pending in the queue. Valid values: `true` and `false`. |
 | Warehouse           | The name of the warehouse where the query is executed.       |
 | CNGroup             | The name of the compute node group where the query is run.   |

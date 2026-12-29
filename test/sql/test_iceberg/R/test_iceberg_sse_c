@@ -41,6 +41,14 @@ function: assert_query_not_contains('show create catalog iceberg_sse_c_${uuid0}'
 -- result:
 None
 -- !result
+function: assert_query_contains('show full processlist /* mask_${uuid0} "aws.s3.sse.customer_key" = "key_${uuid0}" */', "mask_${uuid0} \"aws.s3.sse.customer_key\" = ***")
+-- result:
+None
+-- !result
+function: assert_query_not_contains('show full processlist /* mask_${uuid0} "aws.s3.sse.customer_key" = "key_${uuid0}" */', "key_${uuid0}")
+-- result:
+None
+-- !result
 CLEANUP {
     drop catalog if exists iceberg_sse_c_${uuid0};
     drop catalog if exists iceberg_sse_c_rejected_${uuid0};

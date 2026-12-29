@@ -16,6 +16,10 @@ alter catalog iceberg_sse_c_${uuid0} set ("aws.s3.sse.customer_key"="YWJjZGVmMDE
 function: assert_query_contains('show create catalog iceberg_sse_c_${uuid0}', "\"aws.s3.sse.customer_key\"  =  \"YW******k=\"")
 function: assert_query_not_contains('show create catalog iceberg_sse_c_${uuid0}', "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
 function: assert_query_not_contains('show create catalog iceberg_sse_c_${uuid0}', "YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODk=")
+
+-- the statement text in the process list is masked
+function: assert_query_contains('show full processlist /* mask_${uuid0} "aws.s3.sse.customer_key" = "key_${uuid0}" */', "mask_${uuid0} \"aws.s3.sse.customer_key\" = ***")
+function: assert_query_not_contains('show full processlist /* mask_${uuid0} "aws.s3.sse.customer_key" = "key_${uuid0}" */', "key_${uuid0}")
 CLEANUP {
     drop catalog if exists iceberg_sse_c_${uuid0};
     drop catalog if exists iceberg_sse_c_rejected_${uuid0};

@@ -45,6 +45,7 @@ import com.starrocks.catalog.InternalCatalog;
 import com.starrocks.catalog.UserIdentity;
 import com.starrocks.common.Config;
 import com.starrocks.common.FeConstants;
+import com.starrocks.common.StarRocksException;
 import com.starrocks.common.jmockit.Deencapsulation;
 import com.starrocks.common.profile.Tracers;
 import com.starrocks.common.util.UUIDUtil;
@@ -103,6 +104,8 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
+
+import static com.starrocks.qe.StatementCredentialMaskingTest.captureLogs;
 
 public class ConnectProcessorTest extends DDLTestBase {
     private static ByteBuffer initDbPacket;
@@ -1470,5 +1473,95 @@ public class ConnectProcessorTest extends DDLTestBase {
         serializer.writeInt1(3);
         serializer.writeEofString(sql);
         return serializer.toByteBuffer();
+    }
+
+    @ParameterizedTest
+    @MethodSource("com.starrocks.qe.StatementCredentialMaskingTest#shownStatements")
+    public void testPrintedSqlIsMasked(String sql, String shown) throws Throwable {
+        MysqlSerializer serializer = MysqlSerializer.newInstance();
+        serializer.writeInt1(3);
+        serializer.writeEofString(sql);
+        ConnectContext context =
+                initMockContext(mockChannel(serializer.toByteBuffer()), GlobalStateMgr.getCurrentState());
+        new mockit.MockUp<StmtExecutor>() {
+            @mockit.Mock
+            public void execute() {}
+        };
+
+        boolean printSql = Config.enable_print_sql;
+        Config.enable_print_sql = true;
+        try {
+            List<String> messages = captureLogs(new ConnectProcessor(context)::processOnce, ConnectProcessor.class);
+            Assertions.assertTrue(messages.stream().anyMatch(m -> m.startsWith("Begin to execute sql")
+                    && m.endsWith(", sql:" + shown)), messages.toString());
+        } finally {
+            Config.enable_print_sql = printSql;
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("com.starrocks.qe.StatementCredentialMaskingTest#shownStatements")
+    public void testArrowFlightFailedQueryWarningIsMasked(String sql, String shown) throws Throwable {
+        AtomicReference<Exception> failure = new AtomicReference<>(new StarRocksException("mock"));
+        new mockit.MockUp<StmtExecutor>() {
+            @mockit.Mock
+            public void execute() throws Exception {
+                throw failure.get();
+            }
+        };
+        // Later tests of this class run on the context that is current now.
+        ConnectContext previous = ConnectContext.get();
+        ConnectContext context = UtFrameUtils.initCtxForNewPrivilege(UserIdentity.ROOT);
+        try {
+            ArrowFlightSqlConnectProcessor processor = new ArrowFlightSqlConnectProcessor(context, sql);
+
+            List<String> messages = captureLogs(processor::processOnce, ArrowFlightSqlConnectProcessor.class);
+            Assertions.assertTrue(messages.contains("Process one query failed. SQL: " + shown + ", because "),
+                    messages.toString());
+
+            failure.set(new IllegalStateException("mock"));
+            messages = captureLogs(processor::processOnce, ArrowFlightSqlConnectProcessor.class);
+            Assertions.assertTrue(messages.contains("Process one query failed. SQL: " + shown + ", because unknown reason: "),
+                    messages.toString());
+        } finally {
+            ConnectContext.exchangeThreadLocalInfo(previous);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("com.starrocks.qe.StatementCredentialMaskingTest#shownStatements")
+    public void testArrowFlightProxyFailureIsMasked(String sql, String shown) throws Throwable {
+        AtomicReference<String> killReason = new AtomicReference<>();
+        new mockit.MockUp<StmtExecutor>() {
+            @mockit.Mock
+            public void execute() {
+                throw new IllegalStateException("mock");
+            }
+
+            @mockit.Mock
+            public void cancel(String cancelledMessage) {
+                killReason.set(cancelledMessage);
+            }
+        };
+        TMasterOpRequest request = new TMasterOpRequest();
+        request.setCatalog("default");
+        request.setDb("testDb1");
+        request.setUser("root");
+        request.setSql(sql);
+        request.setCurrent_user_ident(new TUserIdentity().setUsername("root").setHost("127.0.0.1"));
+        request.setQueryId(UUIDUtil.genTUniqueId());
+        ConnectContext previous = ConnectContext.get();
+        ConnectContext context = UtFrameUtils.initCtxForNewPrivilege(UserIdentity.ROOT);
+        try {
+            List<String> messages = captureLogs(
+                    () -> new ArrowFlightSqlConnectProcessor(context, sql).proxyExecute(request, null),
+                    ArrowFlightSqlConnectProcessor.class);
+
+            Assertions.assertTrue(messages.contains("Process one query failed. SQL: " + shown), messages.toString());
+            Assertions.assertEquals("Proxy execute one query failed. SQL: " + shown
+                    + ", error: java.lang.IllegalStateException: mock", killReason.get());
+        } finally {
+            ConnectContext.exchangeThreadLocalInfo(previous);
+        }
     }
 }
