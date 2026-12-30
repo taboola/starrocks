@@ -463,6 +463,36 @@ public class StmtExecutorTest {
         }
     }
 
+    // An error message can quote a secret, so a statement that carries one keeps only the error code.
+    @Test
+    public void testAddFinishedQueryDetailKeepsNoErrorMessageOfAStatementWithSecret() {
+        boolean oldCollect = Config.enable_collect_query_detail_info;
+        Config.enable_collect_query_detail_info = true;
+        try {
+            Assertions.assertEquals("ANALYSIS_ERR", errorMessageInQueryDetail(
+                    "SELECT * FROM FILES(\"path\"=\"s3://bucket/a\", \"aws.s3.secret_key\"=\"DETAIL_SECRET\")"));
+            Assertions.assertEquals("failed on DETAIL_SECRET", errorMessageInQueryDetail(
+                    "SELECT * FROM events WHERE 'password' = event_type AND tenant_id = 42"));
+        } finally {
+            Config.enable_collect_query_detail_info = oldCollect;
+        }
+    }
+
+    private static String errorMessageInQueryDetail(String sql) {
+        ConnectContext ctx = UtFrameUtils.createDefaultCtx();
+        ConnectContext.threadLocalInfo.set(ctx);
+        UUID queryId = UUIDUtil.genUUID();
+        ctx.setQueryId(queryId);
+        ctx.setExecutionId(UUIDUtil.toTUniqueId(queryId));
+        StatementBase stmt = SqlParser.parseSingleStatement(sql, SqlModeHelper.MODE_DEFAULT);
+        StmtExecutor executor = new StmtExecutor(ctx, stmt);
+        executor.addRunningQueryDetail(stmt);
+        ctx.getState().setError("failed on DETAIL_SECRET");
+        ctx.getState().setErrType(QueryState.ErrType.ANALYSIS_ERR);
+        executor.addFinishedQueryDetail();
+        return ctx.getQueryDetail().getErrorMessage();
+    }
+
     @Test
     public void testAnalyzeProfileRechecksAccessWhenProfileAppearsAfterAnalysis() throws Exception {
         // The analyzer allows an id whose profile is absent, and a running query publishes its profile every
@@ -1895,7 +1925,7 @@ public class StmtExecutorTest {
                 throw failure;
             }
         };
-        StmtExecutor executor = executorOf("DELETE FROM t WHERE 'password' = '" + SECRET + "'");
+        StmtExecutor executor = executorOf("DELETE FROM t WHERE k IN (" + QUERY_WITH_SECRET + ")");
         assertLoggedWithoutSecret("DDL statement(", failure,
                 () -> executor.handleDMLStmt(null, (DmlStmt) executor.getParsedStmt()));
     }
@@ -1925,7 +1955,7 @@ public class StmtExecutorTest {
                 throw failure;
             }
         };
-        StmtExecutor executor = executorOf("INSERT INTO t0 SELECT 'password' = '" + SECRET + "'");
+        StmtExecutor executor = executorOf("INSERT INTO t0 " + QUERY_WITH_SECRET);
         ExecPlan execPlan = buildMinimalExecPlan(1);
         assertLoggedWithoutSecret("failed to handle stmt [", failure, () -> Assertions.assertThrows(Exception.class,
                 () -> executor.handleDMLStmt(execPlan, (DmlStmt) executor.getParsedStmt())));

@@ -54,6 +54,7 @@ import com.github.benmanes.caffeine.cache.Weigher;
 import com.starrocks.common.Config;
 import com.starrocks.common.StarRocksException;
 import com.starrocks.connector.exception.StarRocksConnectorException;
+import com.starrocks.connector.iceberg.IcebergUtil;
 import com.starrocks.credential.CredentialUtil;
 import com.starrocks.credential.gcp.GCPCloudConfigurationProvider;
 import com.starrocks.fs.azure.AzBlobURI;
@@ -120,6 +121,8 @@ public class IcebergCachingFileIO implements FileIO, HadoopConfigurable {
     private transient ContentCache fileContentCache;
     private ResolvingFileIO wrappedIO;
     private Map<String, String> properties;
+    // The content cache is shared by all catalogs and keyed by path only, so SSE-C content stays out of it.
+    private boolean sseC;
     private SerializableSupplier<Configuration> conf;
     private static final Pattern HADOOP_CATALOG_METADATA_JSON_PATTERN =
             Pattern.compile("^v\\d+(\\.gz)?\\.metadata\\.json(\\.gz)?$");
@@ -127,6 +130,7 @@ public class IcebergCachingFileIO implements FileIO, HadoopConfigurable {
     @Override
     public void initialize(Map<String, String> properties) {
         this.properties = properties;
+        sseC = IcebergUtil.catalogPropertiesRequestSseC(properties);
         wrappedIO = new ResolvingFileIO();
         wrappedIO.initialize(properties);
 
@@ -179,7 +183,8 @@ public class IcebergCachingFileIO implements FileIO, HadoopConfigurable {
     public InputFile newInputFile(String path) {
         try {
             wrappedIO.setConf(buildConfFromProperties(properties, path));
-            return new CachingInputFile(fileContentCache, wrappedIO.newInputFile(path));
+            InputFile inputFile = wrappedIO.newInputFile(path);
+            return sseC ? inputFile : new CachingInputFile(fileContentCache, inputFile);
         } catch (StarRocksException e) {
             String errorMessage = String.format("Failed to new input file for path: %s, properties: %s",
                     path, maskedProperties());

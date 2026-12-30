@@ -58,7 +58,7 @@ description: "Query detail API 返回 FE 内存中缓存的最近查询执行详
 | `sql`               | string  | SQL 语句文本（可能根据配置进行脱敏）。                       |
 | `user`              | string  | 登录用户（全限定用户名）。                                   |
 | `impersonatedUser`  | string  | `EXECUTE AS` 的目标用户；未使用时为 `null`。                 |
-| `errorMessage`      | string  | 查询失败时的错误信息。                                       |
+| `errorMessage`      | string  | 查询失败时的错误信息；语句包含凭证时仅为错误码。             |
 | `explain`           | string  | Explain 执行计划（级别由 `query_detail_explain_level` 控制）。 |
 | `profile`           | string  | 若收集则返回 Profile 信息。                                  |
 | `resourceGroupName` | string  | 资源组名称。                                                 |

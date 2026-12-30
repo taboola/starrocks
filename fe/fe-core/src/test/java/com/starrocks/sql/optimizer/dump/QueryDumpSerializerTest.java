@@ -141,10 +141,45 @@ public class QueryDumpSerializerTest {
 
     @Test
     public void testExceptionsOfOtherStatementsAreKept() {
-        QueryDumpInfo dumpInfo = dumpInfoOf("SELECT * FROM t", "SELECT 1");
-        dumpInfo.addException("failed");
-        Assertions.assertEquals("[\"failed\"]",
-                new GsonBuilder().create().fromJson(toJson(dumpInfo), JsonObject.class).get("exception").toString());
+        for (String sql : List.of("SELECT * FROM t", QUERY_WITHOUT_SECRET)) {
+            QueryDumpInfo dumpInfo = dumpInfoOf(sql, "SELECT 1");
+            dumpInfo.addException("failed");
+            Assertions.assertEquals("[\"failed\"]",
+                    new GsonBuilder().create().fromJson(toJson(dumpInfo), JsonObject.class).get("exception").toString());
+        }
+    }
+
+    // A replay plans the saved statement, which must give the same plan.
+    @Test
+    public void testSavedStatementKeepsThePlan() throws Exception {
+        for (String sql : List.of(
+                "SELECT IF('password' = 'password', 1, 0)",
+                "SELECT * FROM TABLE(generate_series(start => 'password' = 'password', end => 3))",
+                "SELECT * FROM TABLE(generate_series('password' = 'password', 3))",
+                "SELECT IF('password' = 'password', 1, 0) "
+                        + "FROM TABLE(generate_series(IF('password' = 'password', 1, 2), 3))",
+                "SELECT IF('password' = 'password', 1, 0) "
+                        + "FROM TABLE(generate_series(IF(NOT 'password' = 'password', 2, 1), 3))")) {
+            String saved = new GsonBuilder().create()
+                    .fromJson(toJson(dumpInfoOf(sql, sql)), JsonObject.class).get("statement").getAsString();
+            Assertions.assertEquals(sql, saved);
+            Assertions.assertEquals(UtFrameUtils.getFragmentPlan(connectContext, sql),
+                    UtFrameUtils.getFragmentPlan(connectContext, saved));
+        }
+    }
+
+    // Such a statement fails in analysis, and its dump is written then.
+    @Test
+    public void testDumpOfMistypedFilesHasNoErrorText() {
+        for (String value : List.of("\"" + SECRET + "\"", SECRET)) {
+            QueryDumpInfo dumpInfo = dumpInfoOf("SELECT * FROM t", "SELECT 1");
+            dumpInfo.setOriginStmt("SELECT * FROM FILE(\"aws.s3.secret_key\" = " + value + ")");
+            dumpInfo.addException("failed on " + SECRET);
+            JsonObject dumpJson = new GsonBuilder().create().fromJson(toJson(dumpInfo), JsonObject.class);
+            Assertions.assertEquals("[\"\"]", dumpJson.get("exception").toString());
+            // A quoted value is masked in the statement too.
+            Assertions.assertFalse(dumpJson.get("statement").getAsString().contains("\"" + SECRET), dumpJson.toString());
+        }
     }
 
     @Test

@@ -58,7 +58,7 @@ FE 設定項目 `authorization_enable_query_profile_access_check` を `true` に
 | `sql`               | string  | SQL 文（設定によりマスキングされる場合があります）。         |
 | `user`              | string  | ログインユーザー（完全修飾ユーザー名）。                     |
 | `impersonatedUser`  | string  | `EXECUTE AS` の対象ユーザー。未使用時は `null`。             |
-| `errorMessage`      | string  | クエリ失敗時のエラーメッセージ。                             |
+| `errorMessage`      | string  | クエリ失敗時のエラーメッセージ。認証情報を含む文ではエラーコードのみ。 |
 | `explain`           | string  | Explain プラン（`query_detail_explain_level` により制御）。  |
 | `profile`           | string  | 収集されている場合の Profile 情報。                          |
 | `resourceGroupName` | string  | リソースグループ名。                                         |

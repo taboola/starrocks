@@ -14,6 +14,10 @@
 
 package com.starrocks.common.util;
 
+import com.starrocks.catalog.Function;
+import com.starrocks.catalog.FunctionSet;
+import com.starrocks.catalog.TableFunction;
+import com.starrocks.qe.ConnectContext;
 import com.starrocks.qe.SessionVariable;
 import com.starrocks.sql.parser.CaseInsensitiveStream;
 import com.starrocks.sql.parser.SqlParser;
@@ -29,6 +33,7 @@ import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -613,6 +618,7 @@ public class SqlCredentialRedactorTest {
         System.setErr(new PrintStream(printed, true));
         try {
             SqlCredentialRedactor.redact("SET PASSWORD = '" + SECRET);
+            SqlCredentialRedactor.redactKeepingSyntax("SELECT f('password' = '" + SECRET + "', 'open");
         } finally {
             System.setErr(err);
         }
@@ -727,6 +733,10 @@ public class SqlCredentialRedactorTest {
         String sql = "SELECT 'password' " + "/* x ".repeat(100_000);
         assertRedacted(sql, sql);
         assertRedacted("SET PASSWORD = /* c */ '***' /* open", "SET PASSWORD = /* c */ '" + SECRET + "' /* open");
+        // The same for the parse that tells a property from a comparison
+        String comments = "/* x ".repeat(100_000);
+        assertEquals("SELECT ('password' = '***') " + comments,
+                SqlCredentialRedactor.redactKeepingSyntax("SELECT ('password' = '" + SECRET + "') " + comments));
     }
 
     @Test
@@ -802,8 +812,173 @@ public class SqlCredentialRedactorTest {
         }
         assertStillParses("SELECT * FROM FILES(/* a */ 'password' = '***', -- b\n 'pwd' = '***')",
                 "SELECT * FROM FILES(/* a */ 'password' = '" + SECRET + "', -- b\n 'pwd' = '" + OTHER_SECRET + "')");
-        // The known limit: behind "(" a comparison reads as a property.
-        assertStillParses("SELECT * FROM t WHERE ('password' = '***')", "SELECT * FROM t WHERE ('password' = 'x')");
+    }
+
+    // The grammar tells a property from a comparison, also behind "(" or ",".
+    @Test
+    public void testRedactKeepingSyntaxKeepsAComparisonBehindAParenthesisOrComma() {
+        for (String sql : List.of(
+                "SELECT IF('password' = 'password', 1, 0)",
+                "SELECT * FROM t WHERE ('password' = 'x')",
+                "SELECT * FROM t WHERE ('password' = 'x' OR k = 1) AND v IN (1, 'pwd' = 'x')",
+                "SELECT f(a, 'pwd' = 'x') FROM t",
+                "SELECT * FROM t WHERE v IN ('password' = 'x', 'pwd' = 'y')",
+                "SELECT CASE ('password' = 'x') WHEN true THEN 1 ELSE IF('pwd' = 'x', 3, 4) END FROM t",
+                "SELECT ['password' = 'x', 'pwd' = 'y'] FROM t",
+                "SELECT map{'password' = 'x': 1, 2: 'pwd' = 'y'} FROM t",
+                "CREATE VIEW v AS SELECT IF('password' = 'x', 1, 0)",
+                "SELECT IF('password' = 'password', 1, 0) FROM generate_series(1, 2)",
+                "SELECT * FROM f(k OR 'pwd' = 'x')",
+                // Nested in an argument of a table function, or outside it
+                "SELECT IF('password' = 'password', 1, 0) "
+                        + "FROM TABLE(generate_series(IF('password' = 'password', 1, 2), 3))",
+                "SELECT IF('password' = 'password', 1, 0) "
+                        + "FROM TABLE(generate_series(IF(NOT 'password' = 'password', 2, 1), 3))",
+                "SELECT * FROM generate_series(IF('password' = 'password', 2, 1), 3) WHERE ('pwd' = 'x')",
+                "SELECT * FROM TABLE(generate_series(start => IF('password' = 'password', 2, 1), end => 3))",
+                // A direct argument of a built-in table function
+                "SELECT * FROM TABLE(generate_series(start => 'password' = 'password', end => 3))",
+                "SELECT * FROM TABLE(generate_series(1, 'password' = 'password'))",
+                "SELECT * FROM `Generate_Series`('password' = 'password', 3)",
+                "SELECT ('password' = 'x')" + " OR a = 1".repeat(20_000))) {
+            for (String quoted : List.of(sql, sql.replace('\'', '"'))) {
+                assertStillParses(quoted, quoted);
+            }
+        }
+    }
+
+    @Test
+    public void testRedactKeepingSyntaxMasksEveryPropertyList() {
+        for (String sql : List.of(
+                "SELECT * FROM FILES('password' = '%s')",
+                "CREATE EXTERNAL CATALOG c PROPERTIES ('password' = '%s')",
+                "ALTER CATALOG c SET ('password' = '%s')",
+                "LOAD LABEL db.l (DATA INFILE('f') INTO TABLE t) WITH BROKER ('password' = '%s')",
+                "LOAD LABEL db.l (DATA INFILE('f') INTO TABLE t) WITH BROKER b ('password' = '%s')",
+                "LOAD LABEL db.l (DATA INFILE('f') INTO TABLE t) WITH RESOURCE r ('password' = '%s')",
+                "CREATE ROUTINE LOAD db.job ON t FROM KAFKA ('password' = '%s')")) {
+            assertStillParses(sql.replace("%s", "***"), sql.replace("%s", SECRET));
+        }
+        // A property without parentheses. The grammar takes it here, though the AST builder rejects the name.
+        assertEquals("SET PROPERTY 'password' = '***'",
+                SqlCredentialRedactor.redactKeepingSyntax("SET PROPERTY 'password' = '" + SECRET + "'"));
+        // Only the secret is masked, also behind characters that take two chars.
+        String sql = "SELECT '😀😀', IF('password' = 'password', '😀', 0) "
+                + "FROM FILES('x' = '😀', 'password' = '%s') WHERE ('pwd' = 'x')";
+        assertStillParses(sql.replace("%s", "***"), sql.replace("%s", SECRET));
+    }
+
+    // A mistyped FILES parses as a table function, whose arguments are comparisons to the grammar.
+    @Test
+    public void testRedactKeepingSyntaxMasksPropertiesOfAMistypedFiles() {
+        for (String sql : List.of(
+                "SELECT * FROM FILE('aws.s3.secret_key' = '%s', 'format' = 'parquet')",
+                "SELECT * FROM FILE('format' = 'parquet', 'aws.s3.secret_key' = '%s')",
+                "SELECT * FROM TABLE(FILE('format' = 'parquet', 'aws.s3.secret_key' = '%s'))",
+                "SELECT * FROM TBLE(FILE('format' = 'parquet', 'aws.s3.secret_key' = '%s'))",
+                // Without its spaces, "- -" would start a comment
+                "SELECT * FROM FILE(1 - -1, 'p\\assword' = '%s')")) {
+            for (String quoted : List.of(sql, sql.replace('\'', '"'))) {
+                assertStillParses(quoted.replace("%s", "***"), quoted.replace("%s", SECRET));
+                Assertions.assertTrue(SqlCredentialRedactor.carriesSecret(quoted.replace("%s", SECRET)), quoted);
+            }
+        }
+    }
+
+    @Test
+    public void testRedactKeepingSyntaxKnowsEveryBuiltinTableFunction() {
+        FunctionSet functionSet = new FunctionSet();
+        TableFunction.initBuiltins(functionSet);
+        List<String> names = functionSet.getBuiltinFunctions().stream().map(Function::functionName).toList();
+        Assertions.assertTrue(names.contains("generate_series") && names.contains("unnest"), names.toString());
+        for (String name : names) {
+            for (String written : List.of(name, name.toUpperCase(Locale.ROOT))) {
+                String sql = "SELECT * FROM " + written + "(1, 'password' = 'password')";
+                assertEquals(sql, SqlCredentialRedactor.redactKeepingSyntax(sql));
+            }
+        }
+    }
+
+    // The name of a named argument follows neither "(" nor ",", so in a mistyped call its value stays in the saved SQL.
+    @Test
+    public void testNamedArgumentOfAnUnknownCallIsNotMasked() {
+        String sql = "SELECT * FROM TABLE(FILE(a => 'aws.s3.secret_key' = '" + SECRET + "'))";
+        assertEquals(sql, SqlCredentialRedactor.redactKeepingSyntax(sql));
+        Assertions.assertTrue(SqlCredentialRedactor.carriesSecret(sql));
+    }
+
+    // Only the call of the unknown function changes.
+    @Test
+    public void testRedactKeepingSyntaxOutsideAnUnknownCall() {
+        String sql = "SELECT IF('password' = 'password', 1, 0) FROM TBLE(FILE('password' = '%s')) "
+                + "WHERE ('pwd' = 'x')";
+        assertStillParses(sql.replace("%s", "***"), sql.replace("%s", SECRET));
+    }
+
+    // A value without quotes stays in the saved SQL, but no message about the statement is kept.
+    @Test
+    public void testMistypedFilesWithAnUnquotedValueCarriesASecret() {
+        IllegalStateException error = new IllegalStateException("bad " + SECRET);
+        for (String sql : List.of(
+                "SELECT * FROM FILE('aws.s3.secret_key' = %s)",
+                "SELECT * FROM FILE(\"aws.s3.secret_key\" /* c */ = -- d\n %s)",
+                "SELECT * FROM TABLE(FILE('format' = 'parquet', 'password' = %s))")) {
+            Assertions.assertTrue(SqlCredentialRedactor.carriesSecret(sql.replace("%s", SECRET)), sql);
+            assertEquals(IllegalStateException.class.getName(),
+                    SqlCredentialRedactor.redactException(sql.replace("%s", SECRET), error).getMessage());
+        }
+    }
+
+    @Test
+    public void testRedactKeepingSyntaxOfTextThatDoesNotParse() {
+        for (String sql : List.of(
+                "SELECT * FROM FILES('password' = '%s') WHERE",
+                "SELECT f(a, 'pwd' = '%s'",
+                // Over a limit of the parser
+                "SELECT f(a, 'pwd' = '%s') FROM t WHERE k IN (" + "1, ".repeat(10_000) + "1)",
+                // Too deep for the parser
+                "SELECT f(a, 'pwd' = '%s') FROM " + "(SELECT * FROM ".repeat(10_000) + "t" + ")".repeat(10_000))) {
+            assertEquals(sql.replace("%s", "***"),
+                    SqlCredentialRedactor.redactKeepingSyntax(sql.replace("%s", SECRET)));
+        }
+        String comparison = "SELECT * FROM t WHERE 'password' = 'x' AND";
+        assertEquals(comparison, SqlCredentialRedactor.redactKeepingSyntax(comparison));
+    }
+
+    @Test
+    public void testRedactKeepingSyntaxParsesUnderTheLimitsOfTheSession() {
+        // More values than the parser takes by default
+        String sql = "SELECT IF('password' = 'password', 1, 0) WHERE 1 IN (" + "1, ".repeat(10_000) + "1)";
+        ConnectContext context = new ConnectContext();
+        context.getSessionVariable().setExprChildrenLimit(10_002);
+        try (var scope = context.bindScope()) {
+            assertEquals(sql, SqlCredentialRedactor.redactKeepingSyntax(sql));
+            Assertions.assertFalse(SqlCredentialRedactor.carriesSecret(sql));
+        }
+    }
+
+    @Test
+    public void testCarriesSecret() {
+        for (String sql : List.of(
+                "SELECT * FROM t",
+                "SELECT * FROM t WHERE 'password' = event_type AND tenant_id = 42",
+                "SELECT IF('password' = 'password', 1, 0)",
+                "SELECT * FROM t WHERE ('pwd' = 'x')")) {
+            Assertions.assertFalse(SqlCredentialRedactor.carriesSecret(sql), sql);
+        }
+        Assertions.assertFalse(SqlCredentialRedactor.carriesSecret(null));
+        for (String sql : STATEMENTS_WITH_SECRET) {
+            Assertions.assertTrue(SqlCredentialRedactor.carriesSecret(sql), sql);
+        }
+        // Text that does not parse, and SQL or a comment that holds a secret
+        for (String sql : List.of(
+                "SELECT * FROM t WHERE 'password' = event_type AND",
+                "CREATE EXTERNAL CATALOG c PROPERTIES ('aws.s3.secret_key' = " + SECRET + ")",
+                "CREATE EXTERNAL CATALOG c PROPERTIES ('aws.s3.secret_key' = '" + SECRET,
+                "SELECT 'SET PASSWORD = \"" + SECRET + "\"'",
+                "SELECT 1 -- 'password' = '" + SECRET + "'")) {
+            Assertions.assertTrue(SqlCredentialRedactor.carriesSecret(sql), sql);
+        }
     }
 
     @Test
@@ -876,6 +1051,13 @@ public class SqlCredentialRedactorTest {
         for (String sql : List.of("", "SELECT * FROM t WHERE a = 'x'")) {
             assertSame(sql, SqlCredentialRedactor.redactKeepingSyntax(sql));
         }
+    }
+
+    @Test
+    public void testExceptionOfStatementWithoutSecretIsUnchanged() {
+        IllegalStateException error = new IllegalStateException("failed");
+        assertSame(error, SqlCredentialRedactor.redactException(
+                "SELECT * FROM t WHERE 'password' = event_type AND tenant_id = 42", error));
     }
 
     @Test

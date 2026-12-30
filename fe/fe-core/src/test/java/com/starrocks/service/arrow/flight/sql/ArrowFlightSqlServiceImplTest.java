@@ -1290,7 +1290,7 @@ public class ArrowFlightSqlServiceImplTest {
     @Test
     public void testFailedSchemaAnalysisIsLoggedMasked() throws Throwable {
         // The analyzer error quotes the name of the missing column.
-        String query = "SELECT `" + KEY + "` FROM (SELECT 'aws.s3.sse.customer_key' = '" + KEY + "') t";
+        String query = "SELECT `" + KEY + "` FROM (SELECT 1) t /* 'aws.s3.sse.customer_key' = '" + KEY + "' */";
         FlightSql.ActionCreatePreparedStatementRequest request = mock(FlightSql.ActionCreatePreparedStatementRequest.class);
         when(request.getQuery()).thenReturn(query);
         ArrowFlightSqlConnectContext realContext = new ArrowFlightSqlConnectContext("token123");
@@ -1304,5 +1304,7 @@ public class ArrowFlightSqlServiceImplTest {
         assertTrue(logs.contains("falling back to placeholder schema. query=SELECT `"), logs);
         assertTrue(logs.contains("'aws.s3.sse.customer_key' = ***"), logs);
         assertFalse(logs.contains("cannot be resolved"), logs);
+        // The key shows only as the column name of the statement.
+        assertFalse(logs.replace("`" + KEY + "`", "").contains(KEY), logs);
     }
 }

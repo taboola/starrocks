@@ -4082,7 +4082,9 @@ public class StmtExecutor {
 
         if (ctx.getState().getStateType() == QueryState.MysqlStateType.ERR) {
             queryDetail.setState(QueryDetail.QueryMemState.FAILED);
-            queryDetail.setErrorMessage(ctx.getState().getErrorMessage());
+            // An error message can quote a secret of the statement where nothing marks it as one.
+            queryDetail.setErrorMessage(SqlCredentialRedactor.carriesSecret(getOriginStmtInString())
+                    ? ctx.getNormalizedErrorCode() : ctx.getState().getErrorMessage());
         } else {
             queryDetail.setState(QueryDetail.QueryMemState.FINISHED);
         }

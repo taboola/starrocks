@@ -44,8 +44,10 @@ import com.starrocks.type.StructField;
 import com.starrocks.type.StructType;
 import com.starrocks.type.Type;
 import io.trino.sql.parser.StatementSplitter;
+import org.antlr.v4.runtime.ANTLRErrorListener;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.ConsoleErrorListener;
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.atn.LexerATNSimulator;
 import org.antlr.v4.runtime.atn.ParserATNSimulator;
@@ -339,11 +341,28 @@ public class SqlParser {
         }
     }
 
+    /**
+     * The syntax tree of the statements in the StarRocks dialect, without building an AST. Nothing is printed or
+     * logged, and text that the lexer or the parser rejects throws.
+     */
+    public static ParserRuleContext parseSyntaxTree(String sql, SessionVariable sessionVariable) {
+        return invokeParser(sql, sessionVariable, new ErrorHandler(),
+                com.starrocks.sql.parser.StarRocksParser::sqlStatements).first;
+    }
+
     private static Pair<ParserRuleContext, com.starrocks.sql.parser.StarRocksParser> invokeParser(
             String sql, SessionVariable sessionVariable,
             Function<com.starrocks.sql.parser.StarRocksParser, ParserRuleContext> parseFunction) {
+        return invokeParser(sql, sessionVariable, ConsoleErrorListener.INSTANCE, parseFunction);
+    }
+
+    private static Pair<ParserRuleContext, com.starrocks.sql.parser.StarRocksParser> invokeParser(
+            String sql, SessionVariable sessionVariable, ANTLRErrorListener lexerErrorListener,
+            Function<com.starrocks.sql.parser.StarRocksParser, ParserRuleContext> parseFunction) {
         com.starrocks.sql.parser.StarRocksLexer lexer =
                 new com.starrocks.sql.parser.StarRocksLexer(new CaseInsensitiveStream(CharStreams.fromString(sql)));
+        lexer.removeErrorListeners();
+        lexer.addErrorListener(lexerErrorListener);
         lexer.setSqlMode(sessionVariable.getSqlMode());
         if (Config.enable_concurrent_parse_optimization) {
             DFA[] lexerDecisionDFA = new DFA[StarRocksLexer._ATN.getNumberOfDecisions()];

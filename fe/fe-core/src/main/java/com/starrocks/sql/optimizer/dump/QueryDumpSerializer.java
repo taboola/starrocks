@@ -43,7 +43,6 @@ import java.io.IOException;
 import java.lang.reflect.Type;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -72,9 +71,10 @@ public class QueryDumpSerializer implements JsonSerializer<QueryDumpInfo> {
         // exception
         JsonArray exceptions = new JsonArray();
         // A parser message can quote a secret of the statement where nothing marks it as one.
-        boolean masked = !Objects.equals(SqlCredentialRedactor.redact(dumpInfo.getOriginStmt()), dumpInfo.getOriginStmt());
+        boolean secret = !dumpInfo.getExceptionList().isEmpty()
+                && SqlCredentialRedactor.carriesSecret(dumpInfo.getOriginStmt());
         for (String ex : dumpInfo.getExceptionList()) {
-            exceptions.add(masked ? "" : ex);
+            exceptions.add(secret ? "" : ex);
         }
         dumpJson.add("exception", exceptions);
         // version

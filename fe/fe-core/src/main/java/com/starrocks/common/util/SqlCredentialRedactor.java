@@ -14,25 +14,41 @@
 
 package com.starrocks.common.util;
 
+import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableSet;
 import com.google.re2j.Matcher;
 import com.google.re2j.Pattern;
 import com.starrocks.authentication.LDAPGroupProvider;
+import com.starrocks.catalog.Function;
+import com.starrocks.catalog.FunctionSet;
+import com.starrocks.catalog.TableFunction;
 import com.starrocks.connector.share.credential.CloudConfigurationConstants;
 import com.starrocks.fs.hdfs.HdfsFsManager;
+import com.starrocks.qe.ConnectContext;
+import com.starrocks.qe.SessionVariable;
 import com.starrocks.sql.ast.CreateRoutineLoadStmt;
 import com.starrocks.sql.ast.LoadStmt;
 import com.starrocks.sql.parser.AstBuilder;
 import com.starrocks.sql.parser.CaseInsensitiveStream;
+import com.starrocks.sql.parser.SqlParser;
 import com.starrocks.sql.parser.StarRocksLexer;
+import com.starrocks.sql.parser.StarRocksParser;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonToken;
+import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.misc.Interval;
+import org.antlr.v4.runtime.tree.ParseTree;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -156,6 +172,14 @@ public class SqlCredentialRedactor {
 
     private static final String LDAP_SIMPLE_AUTH_PLUGIN = "AUTHENTICATION_LDAP_SIMPLE";
 
+    private static final Set<String> BUILTIN_TABLE_FUNCTIONS = builtinTableFunctions();
+
+    private static Set<String> builtinTableFunctions() {
+        FunctionSet functionSet = new FunctionSet();
+        TableFunction.initBuiltins(functionSet);
+        return functionSet.getBuiltinFunctions().stream().map(Function::functionName).collect(Collectors.toSet());
+    }
+
     /**
      * Cheap check for whether {@link #redact(String)} might change the SQL. Used on hot paths (e.g. query profiles)
      * to skip full redaction when the text has no credential-related markers.
@@ -197,7 +221,7 @@ public class SqlCredentialRedactor {
             return sql;
         }
 
-        sql = redactByTokens(sql, false);
+        sql = redactByTokens(sql, false, null);
         sql = KEY_VALUE_PATTERN.matcher(sql).replaceAll("$1 = " + CredentialMask.SHORT);
         sql = redactSqlCredentialClause(sql, IDENTIFIED_BY_PATTERN, 1, 2, 3);
         sql = redactIdentifiedWithClause(sql);
@@ -210,7 +234,9 @@ public class SqlCredentialRedactor {
      * string literal or a comment that holds a secret is masked as a whole. Everything else stays as it is.
      */
     public static String redactKeepingSyntax(String sql) {
-        return mayNeedCredentialRedaction(sql) ? redactByTokens(sql, true) : sql;
+        return mayNeedCredentialRedaction(sql)
+                ? redactByTokens(sql, true, Suppliers.memoize(() -> parseProperties(sql)))
+                : sql;
     }
 
     private static boolean redactionChanges(String text) {
@@ -218,12 +244,25 @@ public class SqlCredentialRedactor {
     }
 
     /**
+     * Whether the statement carries a secret, so that a message about it can quote one. {@link #redact(String)} also
+     * changes text that holds none, such as the comparison 'password' = event_type in a predicate.
+     */
+    public static boolean carriesSecret(String sql) {
+        if (Objects.equals(redact(sql), sql)) {
+            return false;
+        }
+        Supplier<ParsedProperties> properties = Suppliers.memoize(() -> parseProperties(sql));
+        return !redactByTokens(sql, true, properties).equals(sql)
+                || properties.get() == null || properties.get().secretInUnknownCall();
+    }
+
+    /**
      * The exception to log next to the statement. A parser or analyzer message can quote a secret on its own, where
-     * nothing marks it as one, so for a statement that {@link #redact(String)} changes this is a copy that keeps
-     * only the class names and the stack traces. Otherwise it is the exception itself.
+     * nothing marks it as one, so for a statement that {@link #carriesSecret(String) carries a secret} this is a copy
+     * that keeps only the class names and the stack traces. Otherwise it is the exception itself.
      */
     public static Throwable redactException(String sql, Throwable error) {
-        return Objects.equals(redact(sql), sql) ? error : withoutMessages(error, 16);
+        return carriesSecret(sql) ? withoutMessages(error, 16) : error;
     }
 
     // A chain of causes can be very long or run in a circle, so only the first ones are copied.
@@ -238,7 +277,8 @@ public class SqlCredentialRedactor {
     }
 
     // Masks secrets by the tokens of the SQL lexer, which skips comments and spaces exactly as the parser does.
-    private static String redactByTokens(String sql, boolean keepSyntax) {
+    // The properties are read only if keepSyntax.
+    private static String redactByTokens(String sql, boolean keepSyntax, Supplier<ParsedProperties> properties) {
         StarRocksLexer lexer = new StarRocksLexer(new CaseInsensitiveStream(CharStreams.fromString(sql)));
         lexer.removeErrorListeners();
         StringBuilder result = new StringBuilder(sql.length());
@@ -279,10 +319,10 @@ public class SqlCredentialRedactor {
                 }
 
                 if (isString(token)) {
-                    // <name> = <value>. A property follows "(" or ","; a comparison in a predicate must keep its result.
+                    // <name> = <value>. A comparison must keep its result.
                     boolean isValue = prev1.getType() == StarRocksLexer.EQ && isString(prev2)
                             && isCredentialName(prev2.getText())
-                            && (!keepSyntax || "(".equals(prev3.getText()) || ",".equals(prev3.getText()));
+                            && (!keepSyntax || isPropertyName(prev2, prev3, properties.get()));
                     if (isValue && !keepSyntax) {
                         start = prev2.getStopIndex() + 1;
                         mask = " = " + CredentialMask.SHORT;
@@ -310,6 +350,73 @@ public class SqlCredentialRedactor {
             }
         }
         return result.append(sql, copied, sql.length()).toString();
+    }
+
+    // The grammar tells a property from a comparison. Where it can't, in text that does not parse and in a call of an
+    // unknown function in FROM, "(" or "," before the name makes it a property.
+    private static boolean isPropertyName(Token name, Token beforeName, ParsedProperties properties) {
+        boolean listed = "(".equals(beforeName.getText()) || ",".equals(beforeName.getText());
+        if (properties == null) {
+            return listed;
+        }
+        int at = name.getStartIndex();
+        return properties.nameStarts().contains(at)
+                || listed && properties.unknownCalls().stream().anyMatch(call -> call.a <= at && at <= call.b);
+    }
+
+    // In code points as token positions count: where the names of the properties start, and the calls in FROM of
+    // functions that are not built in. Such a call is most likely FILES or TABLE with a mistyped name, whose
+    // properties parse as comparisons.
+    private record ParsedProperties(Set<Integer> nameStarts, List<Interval> unknownCalls, boolean secretInUnknownCall) {
+    }
+
+    // Returns null if the text does not parse.
+    private static ParsedProperties parseProperties(String sql) {
+        Set<Integer> nameStarts = new HashSet<>();
+        List<Interval> unknownCalls = new ArrayList<>();
+        boolean secretInUnknownCall = false;
+        // Walked without recursion: a long chain of operators makes a deep tree.
+        Deque<ParseTree> nodes = new ArrayDeque<>();
+        ConnectContext context = ConnectContext.get();
+        try {
+            // The limits and the SQL mode of the session decide whether the text parses.
+            nodes.push(SqlParser.parseSyntaxTree(sql, context == null ? new SessionVariable() : context.getSessionVariable()));
+            while (!nodes.isEmpty()) {
+                ParseTree node = nodes.pop();
+                if (node instanceof StarRocksParser.PropertyContext property) {
+                    nameStarts.add(property.key.getStart().getStartIndex());
+                } else if (isUnknownCallInFrom(node)) {
+                    ParserRuleContext call = (ParserRuleContext) node;
+                    unknownCalls.add(Interval.of(call.getStart().getStartIndex(), call.getStop().getStopIndex()));
+                    secretInUnknownCall |= redactionChanges(sourceText(call));
+                }
+                for (int i = 0; i < node.getChildCount(); i++) {
+                    nodes.push(node.getChild(i));
+                }
+            }
+        } catch (RuntimeException | StackOverflowError e) {
+            return null;
+        }
+        return new ParsedProperties(nameStarts, unknownCalls, secretInUnknownCall);
+    }
+
+    // A name with a database counts as unknown.
+    private static boolean isUnknownCallInFrom(ParseTree node) {
+        StarRocksParser.QualifiedNameContext name;
+        if (node instanceof StarRocksParser.TableFunctionContext function) {
+            name = function.qualifiedName();
+        } else if (node instanceof StarRocksParser.NormalizedTableFunctionContext function) {
+            name = function.qualifiedName();
+        } else {
+            return false;
+        }
+        return !BUILTIN_TABLE_FUNCTIONS.contains(name.getText().replace("`", "").toLowerCase(Locale.ROOT));
+    }
+
+    // With the spaces and comments that getText() drops: without them "- -" would read as the start of a comment.
+    private static String sourceText(ParserRuleContext context) {
+        return context.getStart().getInputStream()
+                .getText(Interval.of(context.getStart().getStartIndex(), context.getStop().getStopIndex()));
     }
 
     // Whether the string after these tokens is the password of IDENTIFIED BY [PASSWORD] or of

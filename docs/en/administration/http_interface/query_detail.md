@@ -56,7 +56,7 @@ If the FE configuration item `authorization_enable_query_profile_access_check` i
 | `sql`               | string  | SQL text (may be desensitized if configured).                                                       |
 | `user`              | string  | Login user (qualified user).                                                                        |
 | `impersonatedUser`  | string  | Target user of `EXECUTE AS`. `null` if not executing as another user.                               |
-| `errorMessage`      | string  | Error message when failed.                                                                          |
+| `errorMessage`      | string  | Error message when failed; only the error code for a statement that contains credentials.           |
 | `explain`           | string  | Explain plan (level controlled by `query_detail_explain_level`).                                    |
 | `profile`           | string  | Profile text if collected.                                                                          |
 | `resourceGroupName` | string  | Resource group name.                                                                                |

@@ -17,20 +17,28 @@ package com.starrocks.connector.iceberg.io;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Weigher;
+import com.starrocks.common.Config;
 import com.starrocks.common.StarRocksException;
 import com.starrocks.connector.exception.StarRocksConnectorException;
+import com.starrocks.connector.share.credential.CloudConfigurationConstants;
 import com.starrocks.credential.gcp.GCPCloudConfigurationProvider;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.iceberg.aws.s3.S3FileIOProperties;
 import org.apache.iceberg.hadoop.HadoopConfigurable;
 import org.apache.iceberg.io.FileIO;
 import org.apache.iceberg.io.InputFile;
+import org.apache.iceberg.io.SeekableInputStream;
 import org.apache.iceberg.util.SerializableSupplier;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.BufferedWriter;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -45,6 +53,44 @@ import static com.starrocks.credential.gcp.GCPCloudConfigurationProvider.ACCESS_
 import static com.starrocks.credential.gcp.GCPCloudConfigurationProvider.GCS_ACCESS_TOKEN;
 
 public class IcebergCachingFileIOTest {
+
+    @BeforeAll
+    public static void enableContentCache() {
+        // IcebergCachingFileIO reads these once, when its class is loaded. The content cache is off by default.
+        Config.iceberg_metadata_cache_max_entry_size = 1024 * 1024;
+        Config.iceberg_metadata_memory_cache_capacity = 1024 * 1024;
+    }
+
+    @Test
+    public void testSseCBypassesContentCache(@TempDir java.nio.file.Path dir) throws IOException {
+        List<Map<String, String>> sseCProperties = List.of(
+                Map.of(CloudConfigurationConstants.AWS_S3_SSE_TYPE, CloudConfigurationConstants.AWS_S3_SSE_TYPE_SSE_C),
+                Map.of(S3FileIOProperties.SSE_TYPE, S3FileIOProperties.SSE_TYPE_CUSTOM));
+        for (int i = 0; i < sseCProperties.size(); i++) {
+            java.nio.file.Path file = dir.resolve("manifest-" + i + ".avro");
+            String path = "file:" + file;
+
+            Files.writeString(file, "first");
+            Assertions.assertEquals("first", read(sseCProperties.get(i), path));
+            // The SSE-C read left nothing behind for a FileIO without SSE-C.
+            Files.writeString(file, "second");
+            Assertions.assertEquals("second", read(Map.of(), path));
+            // Without SSE-C the content is cached.
+            Files.writeString(file, "third.");
+            Assertions.assertEquals("second", read(Map.of(), path));
+            // SSE-C reads from storage, although the path is cached.
+            Assertions.assertEquals("third.", read(sseCProperties.get(i), path));
+        }
+    }
+
+    private static String read(Map<String, String> properties, String path) throws IOException {
+        IcebergCachingFileIO cachingFileIO = new IcebergCachingFileIO();
+        cachingFileIO.setConf(new Configuration());
+        cachingFileIO.initialize(properties);
+        try (SeekableInputStream stream = cachingFileIO.newInputFile(path).newStream()) {
+            return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
 
     public void writeIcebergMetaTestFile() {
         try {

@@ -701,6 +701,12 @@ public class ConnectProcessorTest extends DDLTestBase {
         String message = "Getting syntax error at line 1, column 60. Detail message: Unexpected input "
                 + "'AKIA123SECRET', the most similar input is {SINGLE_QUOTED_TEXT, DOUBLE_QUOTED_TEXT}.";
         Assertions.assertEquals("", ConnectProcessor.auditedErrorMessage(message, stmt));
+        Assertions.assertEquals("", ConnectProcessor.auditedErrorMessage(message,
+                "CREATE EXTERNAL CATALOG c PROPERTIES (\"aws.s3.secret_key\" = \"AKIA123SECRET\")"));
+
+        // A credential name in a comparison is no secret.
+        Assertions.assertEquals("Unknown table 'events'.", ConnectProcessor.auditedErrorMessage(
+                "Unknown table 'events'.", "SELECT * FROM events WHERE 'password' = event_type AND tenant_id = 42"));
 
         // A statement without credentials keeps its message.
         String plain = "SELECT * FROM no_such_table";

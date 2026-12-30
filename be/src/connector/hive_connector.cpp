@@ -30,6 +30,7 @@
 #include "exec/pipeline/query_context.h"
 #include "exec/pipeline/scan/glm_manager.h"
 #include "exprs/expr.h"
+#include "fs/fs_s3.h"
 #include "storage/chunk_helper.h"
 
 namespace starrocks::connector {
@@ -125,8 +126,12 @@ Status HiveDataSource::open(RuntimeState* state) {
     bool enable_cache_select =
             state->query_options().__isset.enable_cache_select && state->query_options().enable_cache_select;
 
+    // No key of the shared caches contains the SSE-C customer key, so a hit would give decrypted data to a scan that
+    // never proved it has the key. SSE-C scans use none of these caches.
+    const bool sse_c = sse_c_requested_in_options(
+            FSOptions(hdfs_scan_node.__isset.cloud_configuration ? &hdfs_scan_node.cloud_configuration : nullptr));
     // Check that the system meets the requirements for enabling DataCache
-    if (BlockCache::instance()->available()) {
+    if (!sse_c && BlockCache::instance()->available()) {
         // setup priority & ttl seconds
         int8_t datacache_priority = 0;
         int64_t datacache_ttl_seconds = 0;
@@ -206,6 +211,10 @@ Status HiveDataSource::open(RuntimeState* state) {
     }
     _scanner_ctx.options.use_file_pagecache &= DataCache::GetInstance()->page_cache_available();
 #endif
+    if (sse_c) {
+        _scanner_ctx.options.use_file_metacache = false;
+        _scanner_ctx.options.use_file_pagecache = false;
+    }
 
     if (state->query_options().__isset.enable_dynamic_prune_scan_range) {
         _scanner_ctx.options.enable_dynamic_prune_scan_range = state->query_options().enable_dynamic_prune_scan_range;

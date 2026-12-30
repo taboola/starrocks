@@ -115,7 +115,7 @@ public class ExecuteExceptionHandler {
                 String plan = execPlan.getExplainString(TExplainLevel.COSTS);
                 QueryPlanLog.getQueryPlan().log(String.format(
                         "Query failed. queryId=%s, errType=%s, error=%s, sql=%s\n%s",
-                        queryId, errType, SqlCredentialRedactor.redact(sql).equals(sql) ? errorMsg : "",
+                        queryId, errType, SqlCredentialRedactor.carriesSecret(sql) ? "" : errorMsg,
                         SqlCredentialRedactor.redact(sql), plan));
             } catch (Exception e) {
                 LOG.warn("Failed to write plan to fe.plan.log", e);

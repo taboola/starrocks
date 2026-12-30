@@ -383,7 +383,7 @@ public class ConnectProcessor {
         if (Strings.isNullOrEmpty(errorMessage) || !Config.enable_audit_sql) {
             return "";
         }
-        if (origStmt != null && !origStmt.equals(SqlCredentialRedactor.redact(origStmt))) {
+        if (SqlCredentialRedactor.carriesSecret(origStmt)) {
             return "";
         }
         return errorMessage;
