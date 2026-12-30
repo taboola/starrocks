@@ -235,7 +235,7 @@ public class TableQueryPlanAction extends RestBaseAction {
             context.getSessionVariable().setSqlSelectLimit(limit);
         } catch (Exception e) {
             LOG.error("Get query plan for sql[{}] error, queryId: {}",
-                    SqlCredentialRedactor.redact(sql), context.getQueryId(), e);
+                    SqlCredentialRedactor.redact(sql), context.getQueryId(), SqlCredentialRedactor.redactException(sql, e));
             throw new StarRocksHttpException(
                     HttpResponseStatus.INTERNAL_SERVER_ERROR,
                     "Invalid SQL: " + sql);

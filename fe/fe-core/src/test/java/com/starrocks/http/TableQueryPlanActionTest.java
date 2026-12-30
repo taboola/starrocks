@@ -108,6 +108,25 @@ public class TableQueryPlanActionTest extends StarRocksHttpTestCase {
         }
     }
 
+    // The parser quotes the unquoted value in its message, where nothing marks it as a secret.
+    @Test
+    public void testParseErrorIsNotLoggedWithTheSecret() throws Throwable {
+        String secret = "Zq7Xw9Kv3Jm5Ry1D";
+        String logs = StatementCredentialMaskingTest.captureLogsWithTraces(() -> {
+            try (Response response = networkClient.newCall(new Request.Builder()
+                    .post(RequestBody.create(new JSONObject()
+                            .put("sql", "SELECT * FROM FILES(\"aws.s3.sse.customer_key\" = " + secret + ")").toString(), JSON))
+                    .addHeader("Authorization", rootAuth)
+                    .url(URI + PATH_URI)
+                    .build()).execute()) {
+                Assertions.assertTrue(Objects.requireNonNull(response.body()).string().contains("Invalid SQL: "));
+            }
+        }, TableQueryPlanAction.class);
+
+        Assertions.assertTrue(logs.contains("Get query plan for sql["), logs);
+        Assertions.assertFalse(logs.contains(secret), logs);
+    }
+
     @Test
     public void testNoSqlFailure() throws IOException {
         RequestBody body = RequestBody

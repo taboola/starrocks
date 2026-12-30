@@ -18,6 +18,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.starrocks.catalog.Database;
 import com.starrocks.common.Pair;
+import com.starrocks.common.util.SqlCredentialRedactor;
 import com.starrocks.persist.gson.GsonUtils;
 import com.starrocks.qe.ConnectContext;
 import com.starrocks.qe.StmtExecutor;
@@ -89,7 +90,7 @@ public class QueryDumper {
                 StmtExecutor executor = new StmtExecutor(context, parsedStmt);
                 executor.execute();
             } catch (Exception e) {
-                LOG.warn("execute query failed. ", e);
+                LOG.warn("execute query failed. ", SqlCredentialRedactor.redactException(query, e));
                 return Pair.create(HttpResponseStatus.BAD_REQUEST, "execute query failed. " + e.getMessage());
             }
 

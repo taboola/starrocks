@@ -489,7 +489,8 @@ public class CreateRoutineLoadStmt extends DdlStmt {
             }
         } catch (Exception e) {
             LOG.error("error happens when parsing create/alter routine load stmt: "
-                    + SqlCredentialRedactor.redact(origStmt.originStmt), e);
+                    + SqlCredentialRedactor.redact(origStmt.originStmt),
+                    SqlCredentialRedactor.redactException(origStmt.originStmt, e));
             return null;
         }
     }

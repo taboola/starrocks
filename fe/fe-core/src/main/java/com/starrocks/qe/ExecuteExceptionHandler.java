@@ -115,7 +115,8 @@ public class ExecuteExceptionHandler {
                 String plan = execPlan.getExplainString(TExplainLevel.COSTS);
                 QueryPlanLog.getQueryPlan().log(String.format(
                         "Query failed. queryId=%s, errType=%s, error=%s, sql=%s\n%s",
-                        queryId, errType, errorMsg, SqlCredentialRedactor.redact(sql), plan));
+                        queryId, errType, SqlCredentialRedactor.redact(sql).equals(sql) ? errorMsg : "",
+                        SqlCredentialRedactor.redact(sql), plan));
             } catch (Exception e) {
                 LOG.warn("Failed to write plan to fe.plan.log", e);
             }
@@ -311,11 +312,11 @@ public class ExecuteExceptionHandler {
         // to keep it readable. If the query ultimately fails, the finally block in
         // StmtExecutor will log again with the latest rebuilt plan.
         if (context.retryTime == 0) {
+            String sql = context.parsedStmt.getOrigStmt() == null ? "" : context.parsedStmt.getOrigStmt().originStmt;
             LOG.warn("Query cancelled by crash of backends or RpcException, [QueryId={}] [SQL={}]",
                     DebugUtil.printId(connectContext.getExecutionId()),
-                    SqlCredentialRedactor.redact(
-                            context.parsedStmt.getOrigStmt() == null ? "" : context.parsedStmt.getOrigStmt().originStmt),
-                    e);
+                    SqlCredentialRedactor.redact(sql),
+                    SqlCredentialRedactor.redactException(sql, e));
             logFailedQueryPlan(context.execPlan, connectContext,
                     context.parsedStmt.getOrigStmt(), e.getMessage(), QueryState.ErrType.INTERNAL_ERR);
         }
@@ -330,11 +331,11 @@ public class ExecuteExceptionHandler {
             // encounter exception when re-plan, just log the new error but throw the original cause.
             if (LOG.isDebugEnabled()) {
                 ConnectContext connectContext = context.connectContext;
+                String sql = context.parsedStmt.getOrigStmt() == null ? "" : context.parsedStmt.getOrigStmt().originStmt;
                 LOG.debug("encounter exception when retry, [QueryId={}] [SQL={}], ",
                         DebugUtil.printId(connectContext.getExecutionId()),
-                        SqlCredentialRedactor.redact(context.parsedStmt.getOrigStmt() == null ? "" :
-                                context.parsedStmt.getOrigStmt().originStmt),
-                        e1);
+                        SqlCredentialRedactor.redact(sql),
+                        SqlCredentialRedactor.redactException(sql, e1));
             }
             throw e;
         }

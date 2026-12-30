@@ -34,6 +34,18 @@ public class RoutineLoadDescTest {
                 + "CREATE ROUTINE LOAD job ON tbl FROM KAFKA (\"property.sasl.password\" = ***) oops"), messages);
     }
 
+    // The parser quotes the unquoted value in its message, where nothing marks it as a secret.
+    @Test
+    public void testParseErrorIsNotLoggedWithTheSecret() throws Throwable {
+        String secret = "Zq7Xw9Kv3Jm5Ry1D";
+        String logs = StatementCredentialMaskingTest.captureLogsWithTraces(() -> Assertions.assertNull(
+                CreateRoutineLoadStmt.getLoadDesc(new OriginStatementInfo("CREATE ROUTINE LOAD job ON tbl FROM KAFKA "
+                        + "(\"property.sasl.password\" = " + secret + ")", 0), null)),
+                CreateRoutineLoadStmt.class);
+        Assertions.assertTrue(logs.contains("\"property.sasl.password\" = ***"), logs);
+        Assertions.assertFalse(logs.contains(secret), logs);
+    }
+
     @Test
     public void testToSql() throws Exception {
         RoutineLoadDesc originLoad = CreateRoutineLoadStmt.getLoadDesc(new OriginStatementInfo("CREATE ROUTINE LOAD job ON tbl " +

@@ -765,6 +765,119 @@ public class SqlCredentialRedactorTest {
         }
     }
 
+    private static void assertStillParses(String expected, String sql) {
+        String redacted = SqlCredentialRedactor.redactKeepingSyntax(sql);
+        Assertions.assertDoesNotThrow(() -> SqlParser.parse(redacted, new SessionVariable()), redacted);
+        Assertions.assertFalse(showsSecret(redacted), redacted);
+        assertEquals(expected, redacted);
+    }
+
+    @Test
+    public void testRedactKeepingSyntaxWithoutSecret() {
+        for (String sql : List.of(
+                "SELECT * FROM t WHERE 'password' = event_type AND tenant_id = 42",
+                "SELECT * FROM t WHERE \"pwd\" <> event_type",
+                "SELECT * FROM t WHERE 'password' IN (event_type, 'x') AND \"pwd\" NOT IN ('y')",
+                "SELECT * FROM t WHERE 'password' LIKE event_type OR event_type LIKE '%pwd%'",
+                "SELECT * FROM t WHERE \"password\" = 1 AND 'pwd' = -1",
+                "SELECT * FROM t WHERE password = 'x' -- password = 'y'\n",
+                "SELECT /*+ SET_VAR(query_timeout = 1) */ 'identified', 'x' FROM t /* password */")) {
+            assertStillParses(sql, sql);
+        }
+    }
+
+    // A predicate must keep its result, so a comparison there is not a property.
+    @Test
+    public void testRedactKeepingSyntaxKeepsAComparisonOfLiterals() {
+        for (String sql : List.of(
+                "SELECT * FROM t WHERE 'password' = 'password' AND tenant_id = 42",
+                "SELECT * FROM t WHERE tenant_id = 42 AND 'password' = 'x'",
+                "SELECT * FROM t WHERE tenant_id = 42 OR 'pwd' = 'x'",
+                "SELECT * FROM t WHERE NOT 'password' = 'x'",
+                "SELECT * FROM t a JOIN t b ON 'password' = 'x'",
+                "SELECT CASE WHEN 'password' = 'x' THEN 1 END FROM t")) {
+            for (String quoted : List.of(sql, sql.replace('\'', '"'))) {
+                assertStillParses(quoted, quoted);
+            }
+        }
+        assertStillParses("SELECT * FROM FILES(/* a */ 'password' = '***', -- b\n 'pwd' = '***')",
+                "SELECT * FROM FILES(/* a */ 'password' = '" + SECRET + "', -- b\n 'pwd' = '" + OTHER_SECRET + "')");
+        // The known limit: behind "(" a comparison reads as a property.
+        assertStillParses("SELECT * FROM t WHERE ('password' = '***')", "SELECT * FROM t WHERE ('password' = 'x')");
+    }
+
+    @Test
+    public void testRedactKeepingSyntaxKeepsTheQuotesOfAValue() {
+        // Only the value changes, and it stays in its own quotes.
+        for (String sql : List.of(
+                "SELECT * FROM FILES(\"path\" = \"s3://a\", \"aws.s3.secret_key\" = \"%s\")",
+                "SELECT * FROM FILES('path' = 's3://a', 'aws.s3.secret_key' = '%s')",
+                "SELECT * FROM FILES('aws.s3.secret_key' = \"%s\", \"aws.s3.access_key\"='%s')",
+                "SELECT * FROM FILES(\"aws.s3.secret_key\" /* a, 'b' */ = -- c\n '%s' /*+ h */, \"a\" = \"b\")",
+                "SELECT * FROM FILES(\"password\"\n\t= \u3000 \"%s\")",
+                "SELECT * FROM FILES(\"password\" = \"%s\") a JOIN FILES(\"pwd\" = '%s') b ON a.k = b.k",
+                "SELECT '😀😀' FROM FILES(\"aws.s3.secret_key\" = /*😀*/ \"%s\", \"x\" = '😀', \"password\" = '%s')",
+                "ALTER CATALOG c SET (\"p\\assword\" = \"%s\")",
+                "SELECT * FROM FILES(\" AWS.S3.SECRET_KEY \" = '%s') WHERE 'password' = event_type")) {
+            assertStillParses(sql.replace("%s", "***"), sql.replaceFirst("%s", SECRET).replace("%s", OTHER_SECRET));
+        }
+        for (String value : List.of("\"ab\"\"%s\"", "\"ab\\\"%s\"", "\"%s\\\\\"", "\"a,b)%s\"")) {
+            assertStillParses("SELECT * FROM FILES(\"password\" = \"***\")",
+                    "SELECT * FROM FILES(\"password\" = " + String.format(value, SECRET) + ")");
+        }
+        for (String value : List.of("'ab''%s'", "'ab\\'%s'", "'ab\"%s'")) {
+            assertStillParses("SELECT * FROM FILES(\"password\" = '***')",
+                    "SELECT * FROM FILES(\"password\" = " + String.format(value, SECRET) + ")");
+        }
+    }
+
+    @Test
+    public void testRedactKeepingSyntaxOfSqlInsideStringLiteral() {
+        for (String literal : List.of(
+                "'SELECT * FROM FILES(\"aws.s3.secret_key\" = \"%s\")'",
+                "'SELECT * FROM FILES(\\'aws.s3.secret_key\\' = \\'%s\\')'",
+                "'SELECT * FROM FILES(\"password\" = ''%s'')'",
+                "'SET PASSWORD = \"%s\"'",
+                "'CREATE USER u IDENTIFIED BY ''%s'''")) {
+            assertStillParses("SELECT '***' AS q, 'x' FROM t WHERE 'password' = event_type",
+                    "SELECT " + String.format(literal, SECRET) + " AS q, 'x' FROM t WHERE 'password' = event_type");
+        }
+        for (String literal : List.of(
+                "\"SELECT * FROM FILES('aws.s3.secret_key' = '%s')\"",
+                "\"SELECT * FROM FILES(\\\"aws.s3.secret_key\\\" = \\\"%s\\\")\"",
+                "\"SELECT * FROM FILES('password' = \"\"%s\"\")\"")) {
+            assertStillParses("SELECT \"***\" FROM t", "SELECT " + String.format(literal, SECRET) + " FROM t");
+        }
+    }
+
+    @Test
+    public void testRedactKeepingSyntaxOfComments() {
+        for (String comment : List.of(
+                "-- \"password\" = \"%s\"\n",
+                "/* \"aws.s3.secret_key\" = \"%s\" */",
+                "/* 'password' = %s */",
+                "/*+ SET_USER_VARIABLE(@a = (SELECT k FROM FILES(\"password\" = \"%s\"))) */")) {
+            assertStillParses("SELECT /* *** */ 1 FROM t", "SELECT " + String.format(comment, SECRET) + " 1 FROM t");
+        }
+    }
+
+    @Test
+    public void testRedactKeepingSyntaxOfEveryStatementForm() {
+        for (String sql : STATEMENTS_WITH_SECRET) {
+            String redacted = SqlCredentialRedactor.redactKeepingSyntax(sql);
+            Assertions.assertDoesNotThrow(() -> SqlParser.parse(redacted, new SessionVariable()), redacted);
+            Assertions.assertFalse(showsSecret(redacted), redacted);
+        }
+    }
+
+    @Test
+    public void testRedactKeepingSyntaxFastPath() {
+        assertNull(SqlCredentialRedactor.redactKeepingSyntax(null));
+        for (String sql : List.of("", "SELECT * FROM t WHERE a = 'x'")) {
+            assertSame(sql, SqlCredentialRedactor.redactKeepingSyntax(sql));
+        }
+    }
+
     @Test
     public void testExceptionOfMaskedStatementHasNoMessage() {
         IllegalStateException error = new IllegalStateException("error " + SECRET,

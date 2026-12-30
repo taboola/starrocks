@@ -48,7 +48,8 @@ public class QueryHistory {
     }
 
     QueryHistory(ConnectContext ctx, ExecPlan plan) {
-        originSQL = SqlCredentialRedactor.redact(ctx.getExecutor().getOriginStmtInString());
+        // Plan capture parses it again.
+        originSQL = SqlCredentialRedactor.redactKeepingSyntax(ctx.getExecutor().getOriginStmtInString());
         statement = ctx.getExecutor().getParsedStmt();
         datetime = LocalDateTime.now();
         queryMs = System.currentTimeMillis() - ctx.getStartTime();
@@ -118,7 +119,7 @@ public class QueryHistory {
         jsonMaps.put("other", other);
 
         SPMAst2SQLBuilder builder = new SPMAst2SQLBuilder(false, true);
-        sqlDigest = builder.build((QueryStatement) statement);
+        sqlDigest = SqlCredentialRedactor.redactKeepingSyntax(builder.build((QueryStatement) statement));
 
         Explain explain = new Explain(true, true, " ", " |");
         String planStr = explain.print(plan.getPhysicalPlan(), plan.getOutputColumns());

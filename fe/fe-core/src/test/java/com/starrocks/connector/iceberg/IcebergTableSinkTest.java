@@ -435,17 +435,43 @@ public class IcebergTableSinkTest {
         assertSseCWithKey("ak", IcebergUtil.getVendedCloudConfigurationForRead("catalog", icebergTable));
     }
 
+    // BE sends the SSE-C key only with an AWS configuration, so another cloud's configuration can't read S3 either.
     @Test
     public void testSseCReadWithVendedCredentialsOfOtherClouds() {
-        for (Map<String, String> ioProperties : List.of(
-                Map.of("gcs.oauth2.token", "gcs-token"),
-                Map.of("adls.sas-token.account.dfs.core.windows.net", "sas-token"))) {
-            mockCatalog(SSE_C_PROPERTIES, ioProperties, Map.of());
+        for (Map.Entry<Map<String, String>, String> cloud : Map.of(
+                Map.of("gcs.oauth2.token", "gcs-token"), "gs://bucket/a",
+                Map.of("adls.sas-token.account.dfs.core.windows.net", "sas-token"),
+                "abfss://container@account.dfs.core.windows.net/a").entrySet()) {
+            mockCatalog(SSE_C_PROPERTIES, cloud.getKey(), Map.of());
 
-            CloudConfiguration cloudConfiguration =
-                    IcebergUtil.getVendedCloudConfigurationForRead("catalog", icebergTable);
-            Assertions.assertNotEquals(CloudType.DEFAULT, cloudConfiguration.getCloudType());
-            Assertions.assertNotEquals(CloudType.AWS, cloudConfiguration.getCloudType());
+            tableLocation = "s3://bucket/a";
+            assertReadRejected();
+            for (String location : new String[] {cloud.getValue(), "hdfs://host/a"}) {
+                tableLocation = location;
+                CloudConfiguration cloudConfiguration =
+                        IcebergUtil.getVendedCloudConfigurationForRead("catalog", icebergTable);
+                Assertions.assertNotEquals(CloudType.DEFAULT, cloudConfiguration.getCloudType());
+                Assertions.assertNotEquals(CloudType.AWS, cloudConfiguration.getCloudType());
+            }
+        }
+    }
+
+    @Test
+    public void testSseCReadWithOwnSettingsOfOtherStorages() {
+        for (Map<String, String> ownProperties : List.of(
+                Map.of("hadoop.security.authentication", "simple", "username", "user"),
+                Map.of("azure.blob.storage_account", "account", "azure.blob.shared_key", "key"))) {
+            Map<String, String> catalogProperties = new HashMap<>(SSE_C_PROPERTIES);
+            catalogProperties.putAll(ownProperties);
+            CloudConfiguration catalogConfiguration = mockCatalog(catalogProperties, Map.of(), Map.of());
+            Assertions.assertNotEquals(CloudType.DEFAULT, catalogConfiguration.getCloudType());
+            Assertions.assertNotEquals(CloudType.AWS, catalogConfiguration.getCloudType());
+
+            tableLocation = "s3a://bucket/a";
+            assertReadRejected();
+            tableLocation = "hdfs://host/a";
+            Assertions.assertSame(catalogConfiguration,
+                    IcebergUtil.getVendedCloudConfigurationForRead("catalog", icebergTable));
         }
     }
 

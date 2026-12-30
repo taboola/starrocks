@@ -17,7 +17,11 @@ package com.starrocks.qe;
 import com.starrocks.common.Config;
 import com.starrocks.common.FeConstants;
 import com.starrocks.scheduler.history.TaskRunHistoryTable;
+import com.starrocks.sql.StatementPlanner;
+import com.starrocks.sql.analyzer.Analyzer;
 import com.starrocks.sql.analyzer.SemanticException;
+import com.starrocks.sql.ast.StatementBase;
+import com.starrocks.sql.plan.ExecPlan;
 import com.starrocks.thrift.TResultBatch;
 import com.starrocks.thrift.TResultSinkType;
 import com.starrocks.utframe.UtFrameUtils;
@@ -25,12 +29,15 @@ import mockit.Mock;
 import mockit.MockUp;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 
+import static com.starrocks.qe.StatementCredentialMaskingTest.captureLogsWithTraces;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -142,5 +149,71 @@ public class SimpleExecutorTest {
                 ConnectContext.get().getState().setError(errorMessage);
             }
         };
+    }
+
+    private static final String SECRET = "Zq7Xw9Kv3Jm5Ry1D";
+
+    private static void assertNoSecretLogged(Executable call) throws Throwable {
+        String logs = captureLogsWithTraces(() -> assertThrows(RuntimeException.class, call), SimpleExecutor.class);
+        assertTrue(logs.contains("***"), logs);
+        assertFalse(logs.contains(SECRET), logs);
+    }
+
+    // The parser quotes the unquoted value in its message, where nothing marks it as a secret.
+    @Test
+    public void testParseErrorIsNotLoggedWithTheSecret() throws Throwable {
+        SimpleExecutor executor = new SimpleExecutor("testExecutor", TResultSinkType.HTTP_PROTOCAL);
+        String sql = "ALTER CATALOG c SET (\"aws.s3.sse.customer_key\" = " + SECRET + ")";
+        assertNoSecretLogged(() -> executor.executeDML(sql));
+        assertNoSecretLogged(() -> executor.executeDQL(sql));
+        assertNoSecretLogged(() -> executor.executeDDL(sql));
+    }
+
+    // The statement that is logged can already be without the secret.
+    @Test
+    public void testErrorOfHiddenStatementIsNotLoggedWithTheSecret() throws Throwable {
+        new MockUp<StmtExecutor>() {
+            @Mock
+            public void execute() {
+                throw new IllegalStateException("bad " + SECRET);
+            }
+        };
+        new MockUp<StatementPlanner>() {
+            @Mock
+            public ExecPlan plan(StatementBase stmt, ConnectContext session) {
+                throw new IllegalStateException("bad " + SECRET);
+            }
+        };
+        new MockUp<Analyzer>() {
+            @Mock
+            public void analyze(StatementBase statement, ConnectContext context) {
+            }
+        };
+        new MockUp<DDLStmtExecutor>() {
+            private int statements;
+
+            @Mock
+            public ShowResultSet execute(StatementBase stmt, ConnectContext context) {
+                if (statements++ > 0) {
+                    throw new IllegalStateException("bad " + SECRET);
+                }
+                return null;
+            }
+        };
+        SimpleExecutor executor = new SimpleExecutor("testExecutor", TResultSinkType.HTTP_PROTOCAL);
+        String sql = "INSERT INTO FILES(\"path\" = \"s3://bucket/a/\", \"format\" = \"parquet\", "
+                + "\"aws.s3.secret_key\" = \"" + SECRET + "\") SELECT 1";
+        boolean oldInternalSql = Config.enable_internal_sql;
+        try {
+            Config.enable_internal_sql = false;
+            for (Executable call : List.<Executable>of(() -> executor.executeDML(sql), () -> executor.executeDQL(sql),
+                    () -> executor.executeDDL("SELECT 1; " + sql))) {
+                String logs = captureLogsWithTraces(() -> assertThrows(RuntimeException.class, call), SimpleExecutor.class);
+                assertFalse(logs.isEmpty());
+                assertFalse(logs.contains(SECRET), logs);
+            }
+        } finally {
+            Config.enable_internal_sql = oldInternalSql;
+        }
     }
 }

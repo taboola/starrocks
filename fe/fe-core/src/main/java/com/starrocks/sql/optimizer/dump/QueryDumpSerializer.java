@@ -43,6 +43,7 @@ import java.io.IOException;
 import java.lang.reflect.Type;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -70,8 +71,10 @@ public class QueryDumpSerializer implements JsonSerializer<QueryDumpInfo> {
         BackendResourceStat.getInstance().dump(dumpJson, ctx);
         // exception
         JsonArray exceptions = new JsonArray();
+        // A parser message can quote a secret of the statement where nothing marks it as one.
+        boolean masked = !Objects.equals(SqlCredentialRedactor.redact(dumpInfo.getOriginStmt()), dumpInfo.getOriginStmt());
         for (String ex : dumpInfo.getExceptionList()) {
-            exceptions.add(ex);
+            exceptions.add(masked ? "" : ex);
         }
         dumpJson.add("exception", exceptions);
         // version
@@ -89,13 +92,14 @@ public class QueryDumpSerializer implements JsonSerializer<QueryDumpInfo> {
                 desensitizeContent(dumpInfo, dumpJson);
                 return dumpJson;
             } catch (Exception e) {
-                LOG.info("failed to desensitize content, use the original content", e);
+                LOG.info("failed to desensitize content, use the original content",
+                        SqlCredentialRedactor.redactException(dumpInfo.getOriginStmt(), e));
                 dumpInfo.addException(e.getMessage());
                 dumpJson = new JsonObject();
             }
         }
         // statement
-        dumpJson.addProperty("statement", SqlCredentialRedactor.redact(dumpInfo.getOriginStmt()));
+        dumpJson.addProperty("statement", SqlCredentialRedactor.redactKeepingSyntax(dumpInfo.getOriginStmt()));
         // resource
         if (!dumpInfo.getResourceSet().isEmpty()) {
             JsonObject resourceMetaData = new JsonObject();
@@ -153,7 +157,7 @@ public class QueryDumpSerializer implements JsonSerializer<QueryDumpInfo> {
             JsonObject viewMetaData = new JsonObject();
             for (Pair<String, View> entry : dumpInfo.getViewMap().values()) {
                 String viewName = entry.first + "." + entry.second.getName();
-                viewMetaData.addProperty(viewName, SqlCredentialRedactor.redact(entry.second.getInlineViewDef()));
+                viewMetaData.addProperty(viewName, SqlCredentialRedactor.redactKeepingSyntax(entry.second.getInlineViewDef()));
             }
             dumpJson.add("view_meta", viewMetaData);
         }
@@ -180,7 +184,7 @@ public class QueryDumpSerializer implements JsonSerializer<QueryDumpInfo> {
         Map<String, String> dict = collector.getDesensitizedDict();
         String sql = DesensitizedSQLBuilder.desensitizeSQL(dumpInfo.getStatement(), dict);
         // statement
-        dumpJson.addProperty("statement", SqlCredentialRedactor.redact(sql));
+        dumpJson.addProperty("statement", SqlCredentialRedactor.redactKeepingSyntax(sql));
         // resource
         if (!dumpInfo.getResourceSet().isEmpty()) {
             JsonObject resourceMetaData = new JsonObject();
@@ -253,7 +257,7 @@ public class QueryDumpSerializer implements JsonSerializer<QueryDumpInfo> {
                         + DesensitizedSQLBuilder.desensitizeTblName(entry.second.getName(), dict);
                 String viewDef = DesensitizedSQLBuilder.desensitizeViewDef(entry.second,
                         collector.getDesensitizedDict(), ConnectContext.get());
-                viewMetaData.addProperty(viewName, viewDef);
+                viewMetaData.addProperty(viewName, SqlCredentialRedactor.redactKeepingSyntax(viewDef));
             }
             dumpJson.add("view_meta", viewMetaData);
         }

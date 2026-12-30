@@ -14,14 +14,18 @@
 
 package com.starrocks.qe;
 
+import com.starrocks.common.Config;
 import com.starrocks.common.ExceptionChecker;
 import com.starrocks.common.FeConstants;
 import com.starrocks.common.InternalErrorCode;
+import com.starrocks.common.QueryPlanLog;
 import com.starrocks.common.StarRocksException;
+import com.starrocks.common.util.UUIDUtil;
 import com.starrocks.connector.exception.RemoteFileNotFoundException;
 import com.starrocks.planner.RangeColocateUnalignedException;
 import com.starrocks.rpc.RpcException;
 import com.starrocks.sql.StatementPlanner;
+import com.starrocks.sql.ast.OriginStatement;
 import com.starrocks.sql.ast.StatementBase;
 import com.starrocks.sql.parser.SqlParser;
 import com.starrocks.sql.plan.ConnectorPlanTestBase;
@@ -34,9 +38,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static com.starrocks.qe.StatementCredentialMaskingTest.captureLogs;
+import static com.starrocks.qe.StatementCredentialMaskingTest.captureLogsWithTraces;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -174,5 +180,54 @@ public class ExecuteExceptionHandlerTest extends PlanTestBase {
             assertTrue(messages.stream().anyMatch(m -> m.startsWith(line) && m.contains("[SQL=" + shown + "]")),
                     messages.toString());
         }
+    }
+
+    @ParameterizedTest
+    @MethodSource("com.starrocks.qe.StatementCredentialMaskingTest#shownStatements")
+    public void testErrorsAreNotLoggedNextToMaskedStatement(String sql, String shown) throws Throwable {
+        StatementBase statement = SqlParser.parse(sql, connectContext.getSessionVariable()).get(0);
+        new MockUp<StatementPlanner>() {
+            @Mock
+            public ExecPlan plan(StatementBase stmt, ConnectContext session) {
+                throw new IllegalStateException("bad " + StatementCredentialMaskingTest.KEY);
+            }
+        };
+        ExecuteExceptionHandler.RetryContext retryContext =
+                new ExecuteExceptionHandler.RetryContext(0, null, connectContext, statement);
+
+        String logs = captureLogsWithTraces(() -> Assertions.assertThrows(RpcException.class,
+                        () -> ExecuteExceptionHandler.handle(
+                                new RpcException("bad " + StatementCredentialMaskingTest.KEY), retryContext)),
+                ExecuteExceptionHandler.class);
+
+        Assertions.assertTrue(logs.contains("Query cancelled by crash of backends"), logs);
+        Assertions.assertTrue(logs.contains("encounter exception when retry"), logs);
+        Assertions.assertEquals(sql.equals(shown), logs.contains("bad " + StatementCredentialMaskingTest.KEY), logs);
+    }
+
+    @ParameterizedTest
+    @MethodSource("com.starrocks.qe.StatementCredentialMaskingTest#shownStatements")
+    public void testPlanLogHasNoErrorNextToMaskedStatement(String sql, String shown) throws Exception {
+        List<String> plans = new ArrayList<>();
+        new MockUp<QueryPlanLog>() {
+            @Mock
+            public void log(String message) {
+                plans.add(message);
+            }
+        };
+        String error = "bad " + StatementCredentialMaskingTest.KEY;
+        connectContext.setQueryId(UUIDUtil.genUUID());
+        boolean logPlan = Config.log_plan_on_query_failure;
+        Config.log_plan_on_query_failure = true;
+        try {
+            ExecuteExceptionHandler.logFailedQueryPlan(getExecPlan("select * from t0"), connectContext,
+                    new OriginStatement(sql), error, QueryState.ErrType.INTERNAL_ERR);
+        } finally {
+            Config.log_plan_on_query_failure = logPlan;
+        }
+
+        Assertions.assertEquals(1, plans.size());
+        Assertions.assertTrue(plans.get(0).contains("error=" + (sql.equals(shown) ? error : "") + ", sql=" + shown),
+                plans.get(0));
     }
 }

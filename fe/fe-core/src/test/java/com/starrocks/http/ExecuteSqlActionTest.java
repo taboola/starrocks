@@ -20,6 +20,7 @@ import com.starrocks.http.rest.ExecuteSqlAction;
 import com.starrocks.metric.MetricRepo;
 import com.starrocks.qe.ConnectContext;
 import com.starrocks.qe.ConnectScheduler;
+import com.starrocks.qe.StatementCredentialMaskingTest;
 import com.starrocks.qe.StmtExecutor;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.service.ExecuteEnv;
@@ -312,7 +313,7 @@ public class ExecuteSqlActionTest extends StarRocksHttpTestCase {
             public void execute() {
                 HttpConnectContext context = (HttpConnectContext) ConnectContext.get();
                 context.setSendDate(true);
-                context.getState().setError("mock");
+                context.getState().setError("bad " + StatementCredentialMaskingTest.KEY);
             }
         };
         List<String> messages = new CopyOnWriteArrayList<>();
@@ -323,6 +324,7 @@ public class ExecuteSqlActionTest extends StarRocksHttpTestCase {
                     () -> messages.stream().anyMatch(m -> m.startsWith("http sql:Netty channel is closed")));
         }, ExecuteSqlAction.class);
         Assertions.assertTrue(messages.stream().anyMatch(m -> m.startsWith("http sql:Netty channel is closed")
-                && m.contains(", query:" + shown + ", reason:mock")), messages.toString());
+                && m.endsWith(", query:" + shown + ", reason:"
+                + (sql.equals(shown) ? "bad " + StatementCredentialMaskingTest.KEY : ""))), messages.toString());
     }
 }

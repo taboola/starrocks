@@ -310,9 +310,10 @@ public class ExecuteSqlAction extends RestBaseAction {
             // for queryStatement, if some data already sent, we just close the channel
             if (parsedStmt instanceof QueryStatement && context.getSendDate()) {
                 context.getNettyChannel().close();
+                String sql = parsedStmt.getOrigStmt().getOrigStmt();
                 LOG.warn("http sql:Netty channel is closed, query id:{}, query:{}, reason:{}", context.getQueryId(),
-                        SqlCredentialRedactor.redact(parsedStmt.getOrigStmt().getOrigStmt()),
-                        context.getState().getErrorMessage());
+                        SqlCredentialRedactor.redact(sql),
+                        SqlCredentialRedactor.redact(sql).equals(sql) ? context.getState().getErrorMessage() : "");
                 return;
             }
             // send error message

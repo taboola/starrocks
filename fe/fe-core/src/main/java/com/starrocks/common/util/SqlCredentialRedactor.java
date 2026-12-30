@@ -197,12 +197,24 @@ public class SqlCredentialRedactor {
             return sql;
         }
 
-        sql = redactByTokens(sql);
+        sql = redactByTokens(sql, false);
         sql = KEY_VALUE_PATTERN.matcher(sql).replaceAll("$1 = " + CredentialMask.SHORT);
         sql = redactSqlCredentialClause(sql, IDENTIFIED_BY_PATTERN, 1, 2, 3);
         sql = redactIdentifiedWithClause(sql);
         sql = redactSqlCredentialClause(sql, SET_PASSWORD_PATTERN, 1, 2, 3, 4);
         return sql;
+    }
+
+    /**
+     * Like {@link #redact(String)}, for SQL that parses and is parsed again: a masked value keeps its quotes, and a
+     * string literal or a comment that holds a secret is masked as a whole. Everything else stays as it is.
+     */
+    public static String redactKeepingSyntax(String sql) {
+        return mayNeedCredentialRedaction(sql) ? redactByTokens(sql, true) : sql;
+    }
+
+    private static boolean redactionChanges(String text) {
+        return !redact(text).equals(text);
     }
 
     /**
@@ -226,7 +238,7 @@ public class SqlCredentialRedactor {
     }
 
     // Masks secrets by the tokens of the SQL lexer, which skips comments and spaces exactly as the parser does.
-    private static String redactByTokens(String sql) {
+    private static String redactByTokens(String sql, boolean keepSyntax) {
         StarRocksLexer lexer = new StarRocksLexer(new CaseInsensitiveStream(CharStreams.fromString(sql)));
         lexer.removeErrorListeners();
         StringBuilder result = new StringBuilder(sql.length());
@@ -241,52 +253,61 @@ public class SqlCredentialRedactor {
         boolean inSet = false;
         boolean inSetPassword = false;
         for (Token token = lexer.nextToken(); token.getType() != Token.EOF; token = lexer.nextToken()) {
+            // The position in code points where the replaced text starts
+            int start = token.getStartIndex();
+            String mask = null;
             if (token.getChannel() != Token.DEFAULT_CHANNEL) {
-                continue;
-            }
-            // "/" and "*" side by side are an unclosed comment: the text can't parse, and the lexer would search
-            // for the end of the comment again from every later "/*".
-            if (token.getType() == StarRocksLexer.ASTERISK_SYMBOL && prev1.getType() == StarRocksLexer.SLASH_SYMBOL
-                    && prev1.getStopIndex() + 1 == token.getStartIndex()) {
-                break;
-            }
-            if (prev1.getType() == Token.INVALID_TYPE || prev1.getType() == StarRocksLexer.SEMICOLON) {
-                inSet = token.getType() == StarRocksLexer.SET;
-                inSetPassword = false;
-            } else if (inSet && token.getType() == StarRocksLexer.PASSWORD
-                    && (prev1.getType() == StarRocksLexer.SET || ",".equals(prev1.getText()))) {
-                inSetPassword = true;
-            } else if (inSet && ",".equals(token.getText())) {
-                inSetPassword = false;
-            }
+                // A comment or a hint can hold SQL too.
+                if (keepSyntax && redactionChanges(token.getText())) {
+                    mask = "/* " + CredentialMask.SHORT + " */";
+                }
+            } else {
+                // "/" and "*" side by side are an unclosed comment: the text can't parse, and the lexer would search
+                // for the end of the comment again from every later "/*".
+                if (token.getType() == StarRocksLexer.ASTERISK_SYMBOL && prev1.getType() == StarRocksLexer.SLASH_SYMBOL
+                        && prev1.getStopIndex() + 1 == token.getStartIndex()) {
+                    break;
+                }
+                if (prev1.getType() == Token.INVALID_TYPE || prev1.getType() == StarRocksLexer.SEMICOLON) {
+                    inSet = token.getType() == StarRocksLexer.SET;
+                    inSetPassword = false;
+                } else if (inSet && token.getType() == StarRocksLexer.PASSWORD
+                        && (prev1.getType() == StarRocksLexer.SET || ",".equals(prev1.getText()))) {
+                    inSetPassword = true;
+                } else if (inSet && ",".equals(token.getText())) {
+                    inSetPassword = false;
+                }
 
-            if (isString(token)) {
-                // The position in code points where the replaced text starts
-                int start = -1;
-                String mask = null;
-                if (prev1.getType() == StarRocksLexer.EQ && isString(prev2) && isCredentialName(prev2.getText())) {
-                    // <name> = <value>
-                    start = prev2.getStopIndex() + 1;
-                    mask = " = " + CredentialMask.SHORT;
-                } else if (isIdentifiedPassword(prev1, prev2, prev3, prev4)
-                        // SET PASSWORD [FOR <user>] = [PASSWORD (] <password>
-                        || inSetPassword && (prev1.getType() == StarRocksLexer.EQ
-                                || prev2.getType() == StarRocksLexer.PASSWORD && prev3.getType() == StarRocksLexer.EQ)) {
-                    start = token.getStartIndex();
-                    char quote = token.getText().charAt(0);
-                    mask = quote + CredentialMask.SHORT + quote;
+                if (isString(token)) {
+                    // <name> = <value>. A property follows "(" or ","; a comparison in a predicate must keep its result.
+                    boolean isValue = prev1.getType() == StarRocksLexer.EQ && isString(prev2)
+                            && isCredentialName(prev2.getText())
+                            && (!keepSyntax || "(".equals(prev3.getText()) || ",".equals(prev3.getText()));
+                    if (isValue && !keepSyntax) {
+                        start = prev2.getStopIndex() + 1;
+                        mask = " = " + CredentialMask.SHORT;
+                    } else if (isValue || isIdentifiedPassword(prev1, prev2, prev3, prev4)
+                            // SET PASSWORD [FOR <user>] = [PASSWORD (] <password>
+                            || inSetPassword && (prev1.getType() == StarRocksLexer.EQ
+                                    || prev2.getType() == StarRocksLexer.PASSWORD && prev3.getType() == StarRocksLexer.EQ)
+                            // SQL inside the literal
+                            || keepSyntax && (redactionChanges(token.getText())
+                                    || redactionChanges(token.getText().substring(1, token.getText().length() - 1)))) {
+                        char quote = token.getText().charAt(0);
+                        mask = quote + CredentialMask.SHORT + quote;
+                    }
                 }
-                if (mask != null) {
-                    int end = sql.offsetByCodePoints(copied, start - copiedCodePoints);
-                    result.append(sql, copied, end).append(mask);
-                    copied = sql.offsetByCodePoints(end, token.getStopIndex() + 1 - start);
-                    copiedCodePoints = token.getStopIndex() + 1;
-                }
+                prev4 = prev3;
+                prev3 = prev2;
+                prev2 = prev1;
+                prev1 = token;
             }
-            prev4 = prev3;
-            prev3 = prev2;
-            prev2 = prev1;
-            prev1 = token;
+            if (mask != null) {
+                int end = sql.offsetByCodePoints(copied, start - copiedCodePoints);
+                result.append(sql, copied, end).append(mask);
+                copied = sql.offsetByCodePoints(end, token.getStopIndex() + 1 - start);
+                copiedCodePoints = token.getStopIndex() + 1;
+            }
         }
         return result.append(sql, copied, sql.length()).toString();
     }
