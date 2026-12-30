@@ -3869,8 +3869,7 @@ public class StmtExecutor {
         return originStmt.originStmt;
     }
 
-    @VisibleForTesting
-    String getRedactedOriginStmtInString() {
+    public String getRedactedOriginStmtInString() {
         String sql = getOriginStmtInString();
         if (!SqlCredentialRedactor.mayNeedCredentialRedaction(sql)) {
             return sql;
@@ -4013,7 +4012,6 @@ public class StmtExecutor {
             if (needEncrypt || Config.enable_sql_desensitize_in_log) {
                 sql = AstToSQLBuilder.toSQL(parsedStmt, FormatOptions.allEnable()
                                 .setColumnSimplifyTableName(false)
-                                .setHideCredential(needEncrypt)
                                 .setEnableDigest(Config.enable_sql_desensitize_in_log))
                         .orElse("this is a desensitized sql");
             } else if (SqlCredentialRedactor.mayNeedCredentialRedaction(originSql)) {

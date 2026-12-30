@@ -249,7 +249,7 @@ public class IcebergScanNode extends ScanNode {
             return;
         }
 
-        cloudConfiguration = IcebergUtil.getVendedCloudConfiguration(catalogName, icebergTable);
+        cloudConfiguration = IcebergUtil.getVendedCloudConfigurationForRead(catalogName, icebergTable);
     }
 
     public void setCloudConfiguration(CloudConfiguration cloudConfiguration) {

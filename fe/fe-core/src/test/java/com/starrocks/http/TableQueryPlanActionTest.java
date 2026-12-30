@@ -34,9 +34,18 @@
 
 package com.starrocks.http;
 
+import com.starrocks.http.rest.TableQueryPlanAction;
+import com.starrocks.qe.ConnectContext;
+import com.starrocks.qe.StatementCredentialMaskingTest;
 import com.starrocks.rpc.ConfigurableSerDesFactory;
 import com.starrocks.server.WarehouseManager;
+import com.starrocks.sql.StatementPlanner;
+import com.starrocks.sql.analyzer.Analyzer;
+import com.starrocks.sql.ast.StatementBase;
+import com.starrocks.sql.plan.ExecPlan;
 import com.starrocks.thrift.TQueryPlanInfo;
+import mockit.Mock;
+import mockit.MockUp;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
@@ -47,6 +56,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.util.Base64;
+import java.util.List;
 import java.util.Objects;
 
 public class TableQueryPlanActionTest extends StarRocksHttpTestCase {
@@ -206,5 +216,40 @@ public class TableQueryPlanActionTest extends StarRocksHttpTestCase {
             Assertions.assertNotNull(exception);
             Assertions.assertEquals("The warehouse parameter [non_existed_warehouse] is invalid", exception);
         }
+    }
+
+    @Test
+    public void testStatementIsMaskedInLogs() throws Throwable {
+        super.setUpWithCatalog();
+        String secret = "Zq7Xw9Kv3Jm5Ry1D";
+        String sql = "select k1 from " + DB_NAME + "." + TABLE_NAME
+                + " /* \"aws.s3.secret_key\" = \"" + secret + "\" */";
+        List<String> messages = StatementCredentialMaskingTest.captureLogs(() -> {
+            postQueryPlan(sql);
+            postQueryPlan(sql + " where");
+            new MockUp<StatementPlanner>() {
+                @Mock
+                public ExecPlan plan(StatementBase stmt, ConnectContext session) {
+                    // The checks after planning need an analyzed statement.
+                    Analyzer.analyze(stmt, session);
+                    return null;
+                }
+            };
+            postQueryPlan(sql);
+        }, TableQueryPlanAction.class);
+        for (String start : List.of("receive SQL statement [", "Get query plan for sql[", "Null exec plan for sql[")) {
+            Assertions.assertTrue(messages.stream().anyMatch(m -> m.startsWith(start) && m.contains("***")),
+                    messages.toString());
+        }
+        Assertions.assertTrue(messages.stream().noneMatch(m -> m.contains(secret)), messages.toString());
+    }
+
+    private void postQueryPlan(String sql) throws IOException {
+        Request request = new Request.Builder()
+                .post(RequestBody.create(new JSONObject().put("sql", sql).toString(), JSON))
+                .addHeader("Authorization", rootAuth)
+                .url(URI + PATH_URI)
+                .build();
+        networkClient.newCall(request).execute().close();
     }
 }

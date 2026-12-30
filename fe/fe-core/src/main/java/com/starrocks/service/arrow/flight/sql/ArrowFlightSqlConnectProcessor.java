@@ -188,7 +188,8 @@ public class ArrowFlightSqlConnectProcessor extends ConnectProcessor {
             ctx.getState().setError("StarRocks process failed");
             ctx.getState().setErrType(QueryState.ErrType.IO_ERR);
         } catch (StarRocksException e) {
-            LOG.warn("Process one query failed. SQL: {}, because ", SqlCredentialRedactor.redact(originStmt), e);
+            LOG.warn("Process one query failed. SQL: {}, because ", SqlCredentialRedactor.redact(originStmt),
+                    SqlCredentialRedactor.redactException(originStmt, e));
             ctx.getState().setError(e.getMessage());
             // set is as ANALYSIS_ERR so that it won't be treated as a query failure.
             ctx.getState().setErrType(QueryState.ErrType.ANALYSIS_ERR);
@@ -196,7 +197,7 @@ public class ArrowFlightSqlConnectProcessor extends ConnectProcessor {
             // Catch all throwable.
             // If reach here, maybe StarRocks bug.
             LOG.warn("Process one query failed. SQL: {}, because unknown reason: ",
-                    SqlCredentialRedactor.redact(originStmt), e);
+                    SqlCredentialRedactor.redact(originStmt), SqlCredentialRedactor.redactException(originStmt, e));
             ctx.getState().setError("Unexpected exception: " + e.getMessage());
             if (parsedStmt instanceof KillStmt) {
                 // ignore kill stmt execute err(not monitor it)
@@ -254,8 +255,9 @@ public class ArrowFlightSqlConnectProcessor extends ConnectProcessor {
             return executor;
         } catch (Exception e) {
             String redactedStmt = SqlCredentialRedactor.redact(originStmt);
-            LOG.warn("Process one query failed. SQL: {}", redactedStmt, e);
-            ctx.kill(true, "Proxy execute one query failed. SQL: " + redactedStmt + ", error: " + e.getMessage());
+            Throwable logged = SqlCredentialRedactor.redactException(originStmt, e);
+            LOG.warn("Process one query failed. SQL: {}", redactedStmt, logged);
+            ctx.kill(true, "Proxy execute one query failed. SQL: " + redactedStmt + ", error: " + logged.getMessage());
             throw e;
         } finally {
             processorFinished.get(); // Wait for `executor.execute()` to finish

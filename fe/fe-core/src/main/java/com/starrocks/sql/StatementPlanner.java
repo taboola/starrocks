@@ -190,7 +190,7 @@ public class StatementPlanner {
                         () -> new DeletePlanner().plan(deleteStmt, session));
             }
         } catch (OutOfMemoryError e) {
-            LOG.warn("planner out of memory");
+            LOG.warn("planner out of memory, query id: {}", session.getQueryId());
             throw e;
         } catch (Throwable e) {
             if (stmt instanceof DmlStmt) {

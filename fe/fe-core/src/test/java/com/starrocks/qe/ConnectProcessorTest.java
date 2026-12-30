@@ -48,7 +48,10 @@ import com.starrocks.common.FeConstants;
 import com.starrocks.common.StarRocksException;
 import com.starrocks.common.jmockit.Deencapsulation;
 import com.starrocks.common.profile.Tracers;
+import com.starrocks.common.util.DebugUtil;
 import com.starrocks.common.util.UUIDUtil;
+import com.starrocks.http.HttpConnectContext;
+import com.starrocks.http.HttpConnectProcessor;
 import com.starrocks.mysql.MysqlCapability;
 import com.starrocks.mysql.MysqlChannel;
 import com.starrocks.mysql.MysqlColType;
@@ -68,8 +71,10 @@ import com.starrocks.server.RunMode;
 import com.starrocks.service.arrow.flight.sql.ArrowFlightSqlConnectProcessor;
 import com.starrocks.sql.analyzer.AnalyzerUtils;
 import com.starrocks.sql.analyzer.DDLTestBase;
+import com.starrocks.sql.ast.OriginStatement;
 import com.starrocks.sql.ast.PrepareStmt;
 import com.starrocks.sql.ast.StatementBase;
+import com.starrocks.sql.parser.ParsingException;
 import com.starrocks.system.Frontend;
 import com.starrocks.thrift.TMasterOpRequest;
 import com.starrocks.thrift.TMasterOpResult;
@@ -105,7 +110,10 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
+import static com.starrocks.qe.StatementCredentialMaskingTest.FILES_QUERY;
+import static com.starrocks.qe.StatementCredentialMaskingTest.KEY;
 import static com.starrocks.qe.StatementCredentialMaskingTest.captureLogs;
+import static com.starrocks.qe.StatementCredentialMaskingTest.captureLogsWithTraces;
 
 public class ConnectProcessorTest extends DDLTestBase {
     private static ByteBuffer initDbPacket;
@@ -1502,7 +1510,7 @@ public class ConnectProcessorTest extends DDLTestBase {
     @ParameterizedTest
     @MethodSource("com.starrocks.qe.StatementCredentialMaskingTest#shownStatements")
     public void testArrowFlightFailedQueryWarningIsMasked(String sql, String shown) throws Throwable {
-        AtomicReference<Exception> failure = new AtomicReference<>(new StarRocksException("mock"));
+        AtomicReference<Exception> failure = new AtomicReference<>();
         new mockit.MockUp<StmtExecutor>() {
             @mockit.Mock
             public void execute() throws Exception {
@@ -1515,14 +1523,17 @@ public class ConnectProcessorTest extends DDLTestBase {
         try {
             ArrowFlightSqlConnectProcessor processor = new ArrowFlightSqlConnectProcessor(context, sql);
 
-            List<String> messages = captureLogs(processor::processOnce, ArrowFlightSqlConnectProcessor.class);
-            Assertions.assertTrue(messages.contains("Process one query failed. SQL: " + shown + ", because "),
-                    messages.toString());
+            // The text of the exception is logged only next to a statement that redact() leaves as it is.
+            failure.set(new StarRocksException("bad " + KEY));
+            String logs = captureLogsWithTraces(processor::processOnce, ArrowFlightSqlConnectProcessor.class);
+            Assertions.assertTrue(logs.contains("Process one query failed. SQL: " + shown + ", because \n"), logs);
+            Assertions.assertEquals(sql.equals(shown), logs.contains("bad " + KEY), logs);
 
-            failure.set(new IllegalStateException("mock"));
-            messages = captureLogs(processor::processOnce, ArrowFlightSqlConnectProcessor.class);
-            Assertions.assertTrue(messages.contains("Process one query failed. SQL: " + shown + ", because unknown reason: "),
-                    messages.toString());
+            failure.set(new IllegalStateException("bad " + KEY));
+            logs = captureLogsWithTraces(processor::processOnce, ArrowFlightSqlConnectProcessor.class);
+            Assertions.assertTrue(logs.contains("Process one query failed. SQL: " + shown + ", because unknown reason: \n"),
+                    logs);
+            Assertions.assertEquals(sql.equals(shown), logs.contains("bad " + KEY), logs);
         } finally {
             ConnectContext.exchangeThreadLocalInfo(previous);
         }
@@ -1535,7 +1546,7 @@ public class ConnectProcessorTest extends DDLTestBase {
         new mockit.MockUp<StmtExecutor>() {
             @mockit.Mock
             public void execute() {
-                throw new IllegalStateException("mock");
+                throw new IllegalStateException("bad " + KEY);
             }
 
             @mockit.Mock
@@ -1553,14 +1564,106 @@ public class ConnectProcessorTest extends DDLTestBase {
         ConnectContext previous = ConnectContext.get();
         ConnectContext context = UtFrameUtils.initCtxForNewPrivilege(UserIdentity.ROOT);
         try {
-            List<String> messages = captureLogs(
+            String logs = captureLogsWithTraces(
                     () -> new ArrowFlightSqlConnectProcessor(context, sql).proxyExecute(request, null),
                     ArrowFlightSqlConnectProcessor.class);
 
-            Assertions.assertTrue(messages.contains("Process one query failed. SQL: " + shown), messages.toString());
-            Assertions.assertEquals("Proxy execute one query failed. SQL: " + shown
-                    + ", error: java.lang.IllegalStateException: mock", killReason.get());
+            Assertions.assertTrue(logs.contains("Process one query failed. SQL: " + shown + "\n"), logs);
+            Assertions.assertEquals(sql.equals(shown), logs.contains("bad " + KEY), logs);
+            Assertions.assertEquals("Proxy execute one query failed. SQL: " + shown + ", error: "
+                    + (sql.equals(shown) ? "java.lang.IllegalStateException: bad " + KEY
+                    : "java.util.concurrent.ExecutionException"), killReason.get());
         } finally {
+            ConnectContext.exchangeThreadLocalInfo(previous);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("com.starrocks.qe.StatementCredentialMaskingTest#shownStatements")
+    public void testFailedParsingLogsNoMessageNextToMaskedStatement(String sql, String shown) throws Throwable {
+        AtomicReference<RuntimeException> failure = new AtomicReference<>(new ParsingException("bad " + KEY));
+        new mockit.MockUp<com.starrocks.sql.parser.SqlParser>() {
+            @mockit.Mock
+            public List<StatementBase> parse(String query, SessionVariable sessionVariable) {
+                throw failure.get();
+            }
+        };
+        ConnectContext previous = ConnectContext.get();
+        try {
+            for (RuntimeException thrown : List.of(new ParsingException("bad " + KEY),
+                    new IllegalStateException("bad " + KEY))) {
+                failure.set(thrown);
+                ConnectContext context = initMockContext(mockChannel(createQueryPacket(sql)),
+                        GlobalStateMgr.getCurrentState());
+                String logs = captureLogsWithTraces(new ConnectProcessor(context)::processOnce, ConnectProcessor.class);
+                Assertions.assertTrue(logs.contains(shown), logs);
+                Assertions.assertEquals(sql.equals(shown), logs.contains("bad " + KEY), logs);
+            }
+        } finally {
+            ConnectContext.exchangeThreadLocalInfo(previous);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("com.starrocks.qe.StatementCredentialMaskingTest#shownStatements")
+    public void testHttpFailedQueryLogsNoMessageNextToMaskedStatement(String sql, String shown) throws Throwable {
+        AtomicReference<Exception> failure = new AtomicReference<>();
+        new mockit.MockUp<StmtExecutor>() {
+            @mockit.Mock
+            public void execute() throws Exception {
+                throw failure.get();
+            }
+        };
+        ConnectContext previous = ConnectContext.get();
+        try {
+            for (Exception thrown : List.of(new StarRocksException("bad " + KEY), new IllegalStateException("bad " + KEY))) {
+                failure.set(thrown);
+                HttpConnectContext context = new HttpConnectContext();
+                context.setGlobalStateMgr(GlobalStateMgr.getCurrentState());
+                context.setQualifiedUser("root");
+                context.setCurrentUserIdentity(UserIdentity.ROOT);
+                context.setThreadLocalInfo();
+                StatementBase statement = com.starrocks.sql.parser.SqlParser.parse(sql, context.getSessionVariable()).get(0);
+                statement.setOrigStmt(new OriginStatement(sql, 0));
+                context.setStatement(statement);
+
+                String logs = captureLogsWithTraces(new HttpConnectProcessor(context)::processOnce, HttpConnectProcessor.class);
+                Assertions.assertTrue(logs.contains("Process one query failed. SQL: " + shown), logs);
+                Assertions.assertEquals(sql.equals(shown), logs.contains("bad " + KEY), logs);
+            }
+        } finally {
+            ConnectContext.exchangeThreadLocalInfo(previous);
+        }
+    }
+
+    @Test
+    public void testDesensitizedSqlHidesCredentials() throws Exception {
+        boolean desensitize = Config.enable_sql_desensitize_in_log;
+        boolean collect = Config.enable_collect_query_detail_info;
+        ConnectContext previous = ConnectContext.get();
+        Config.enable_sql_desensitize_in_log = true;
+        Config.enable_collect_query_detail_info = true;
+        try {
+            ConnectContext context = UtFrameUtils.initCtxForNewPrivilege(UserIdentity.ROOT);
+            for (String sql : List.of("CREATE TABLE t AS " + FILES_QUERY, FILES_QUERY + " a JOIN t0 b ON TRUE",
+                    "ALTER CATALOG c SET (\"aws.s3.sse.customer_key\" = \"" + KEY + "\")")) {
+                StatementBase statement = com.starrocks.sql.parser.SqlParser.parse(sql, context.getSessionVariable()).get(0);
+                statement.setOrigStmt(new OriginStatement(sql, 0));
+
+                String audited = Deencapsulation.invoke(new ConnectProcessor(context), "formatStmt", sql, statement);
+                Assertions.assertFalse(audited.contains(KEY.substring(0, 8)), audited);
+
+                context.setQueryId(UUIDUtil.genUUID());
+                context.setExecutionId(UUIDUtil.toTUniqueId(context.getQueryId()));
+                new StmtExecutor(context, statement).addRunningQueryDetail(statement);
+                String running = QueryDetailQueue.getQueryDetailsAfterTime(0).stream()
+                        .filter(detail -> detail.getQueryId().equals(DebugUtil.printId(context.getQueryId())))
+                        .findFirst().orElseThrow().getSql();
+                Assertions.assertFalse(running.contains(KEY.substring(0, 8)), running);
+            }
+        } finally {
+            Config.enable_sql_desensitize_in_log = desensitize;
+            Config.enable_collect_query_detail_info = collect;
             ConnectContext.exchangeThreadLocalInfo(previous);
         }
     }

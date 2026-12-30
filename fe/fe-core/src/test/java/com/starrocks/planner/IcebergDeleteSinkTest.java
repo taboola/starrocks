@@ -110,8 +110,8 @@ public class IcebergDeleteSinkTest {
 
         IcebergTable icebergTable = mock(IcebergTable.class);
         when(icebergTable.getNativeTable()).thenReturn(mock(org.apache.iceberg.Table.class));
-        IcebergDeleteSink sink = new IcebergDeleteSink(icebergTable, new TupleDescriptor(new TupleId(0), "DeleteTuple"),
-                new SessionVariable());
+        IcebergDeleteSink sink = new IcebergDeleteSink(icebergTable,
+                new DescriptorTable().createTupleDescriptor("DeleteTuple"), new SessionVariable());
         assertSame(failure, assertThrows(StarRocksConnectorException.class, sink::init));
     }
 

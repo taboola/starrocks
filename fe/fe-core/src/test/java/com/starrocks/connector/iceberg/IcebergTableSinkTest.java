@@ -24,9 +24,13 @@ import com.starrocks.connector.share.credential.AwsSseCUtil;
 import com.starrocks.credential.CloudConfiguration;
 import com.starrocks.credential.CloudConfigurationFactory;
 import com.starrocks.credential.CloudType;
+import com.starrocks.planner.DescriptorTable;
+import com.starrocks.planner.IcebergScanNode;
+import com.starrocks.planner.PlanNodeId;
 import com.starrocks.server.CatalogMgr;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.thrift.TCloudConfiguration;
+import mockit.Delegate;
 import mockit.Expectations;
 import mockit.Mocked;
 import org.apache.iceberg.Table;
@@ -38,9 +42,11 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
-// The cloud configuration of an SSE-C Iceberg table: reads carry the key to BE, writes are rejected.
+// The cloud configuration of an SSE-C Iceberg table: reads carry the key to BE or fail with the reason, writes are
+// rejected.
 public class IcebergTableSinkTest {
 
     private static final String SSE_C_KEY =
@@ -55,6 +61,11 @@ public class IcebergTableSinkTest {
             S3FileIOProperties.ACCESS_KEY_ID, "session-ak",
             S3FileIOProperties.SECRET_ACCESS_KEY, "session-sk",
             S3FileIOProperties.SESSION_TOKEN, "session-token");
+    private static final String READ_REJECTED = "Reading Iceberg tables backed by SSE-C encrypted S3 needs an AWS "
+            + "authentication method in the catalog, for example aws.s3.use_aws_sdk_default_behavior, or S3 "
+            + "credentials vended by the REST catalog.";
+
+    private String tableLocation = "s3://bucket/a";
 
     @Mocked
     private GlobalStateMgr globalStateMgr;
@@ -349,6 +360,113 @@ public class IcebergTableSinkTest {
         Assertions.assertFalse(readProperties.containsKey("aws.s3.sse.type"));
     }
 
+    @Test
+    public void testSseCReadWithoutAwsAuthenticationRejectedForCatalog() {
+        mockCatalog(SSE_C_PROPERTIES, Map.of(), Map.of());
+
+        assertReadRejected();
+    }
+
+    @Test
+    public void testSseCReadWithoutAwsAuthenticationRejectedForServerConfig() {
+        mockCatalog(Map.of(), Map.of(),
+                Map.of(S3FileIOProperties.SSE_TYPE, S3FileIOProperties.SSE_TYPE_CUSTOM,
+                        S3FileIOProperties.SSE_KEY, SSE_C_KEY));
+
+        assertReadRejected();
+    }
+
+    @Test
+    public void testSseCReadWithoutAwsAuthenticationRejectedForTable() {
+        for (Map<String, String> ioProperties : List.of(tableSseC(SSE_C_KEY),
+                Map.of(S3FileIOProperties.SSE_TYPE, " CUSTOM "),
+                Map.of("aws.s3.sse.type", "sse-c"))) {
+            mockCatalog(Map.of(), ioProperties, Map.of());
+
+            assertReadRejected();
+        }
+    }
+
+    // A table with its own s3.sse.type decides alone, as for the SSE-C settings that BE gets.
+    @Test
+    public void testTableSseTypeDecidesReadRejection() {
+        for (String sseType : new String[] {S3FileIOProperties.SSE_TYPE_NONE, S3FileIOProperties.SSE_TYPE_S3}) {
+            CloudConfiguration catalogConfiguration = mockCatalog(SSE_C_PROPERTIES,
+                    Map.of(S3FileIOProperties.SSE_TYPE, sseType, "aws.s3.sse.type", "sse-c"),
+                    Map.of(S3FileIOProperties.SSE_TYPE, S3FileIOProperties.SSE_TYPE_CUSTOM));
+
+            Assertions.assertSame(catalogConfiguration,
+                    IcebergUtil.getVendedCloudConfigurationForRead("catalog", icebergTable));
+        }
+    }
+
+    @Test
+    public void testReadWithoutSseCKeepsDefaultConfiguration() {
+        CloudConfiguration catalogConfiguration = mockCatalog(Map.of(), Map.of(), Map.of());
+
+        Assertions.assertSame(catalogConfiguration,
+                IcebergUtil.getVendedCloudConfigurationForRead("catalog", icebergTable));
+        Assertions.assertEquals(CloudType.DEFAULT, catalogConfiguration.getCloudType());
+    }
+
+    // An SSE-C catalog can also hold tables on another storage.
+    @Test
+    public void testSseCReadRejectedForS3LocationsOnly() {
+        CloudConfiguration catalogConfiguration = mockCatalog(SSE_C_PROPERTIES, Map.of(), Map.of());
+
+        for (String location : new String[] {"s3://bucket/a", "s3a://bucket/a", "s3n://bucket/a", "S3://bucket/a"}) {
+            tableLocation = location;
+            assertReadRejected();
+        }
+        for (String location : new String[] {"hdfs://host/a", "file:///tmp/a", "oss://bucket/a", "/tmp/s3://a",
+                "s3express://bucket/a"}) {
+            tableLocation = location;
+            Assertions.assertSame(catalogConfiguration,
+                    IcebergUtil.getVendedCloudConfigurationForRead("catalog", icebergTable));
+        }
+    }
+
+    @Test
+    public void testSseCReadWithAwsAuthentication() {
+        Map<String, String> catalogProperties = new HashMap<>(SSE_C_PROPERTIES);
+        catalogProperties.putAll(STATIC_PROPERTIES);
+        mockCatalog(catalogProperties, IcebergConnector.withIcebergSseProperties(catalogProperties), Map.of());
+
+        assertSseCWithKey("ak", IcebergUtil.getVendedCloudConfigurationForRead("catalog", icebergTable));
+    }
+
+    @Test
+    public void testSseCReadWithVendedCredentialsOfOtherClouds() {
+        for (Map<String, String> ioProperties : List.of(
+                Map.of("gcs.oauth2.token", "gcs-token"),
+                Map.of("adls.sas-token.account.dfs.core.windows.net", "sas-token"))) {
+            mockCatalog(SSE_C_PROPERTIES, ioProperties, Map.of());
+
+            CloudConfiguration cloudConfiguration =
+                    IcebergUtil.getVendedCloudConfigurationForRead("catalog", icebergTable);
+            Assertions.assertNotEquals(CloudType.DEFAULT, cloudConfiguration.getCloudType());
+            Assertions.assertNotEquals(CloudType.AWS, cloudConfiguration.getCloudType());
+        }
+    }
+
+    @Test
+    public void testScanNodeRejectsSseCReadWithoutAwsAuthentication() {
+        mockCatalog(SSE_C_PROPERTIES, Map.of(), Map.of());
+        new Expectations() {
+            {
+                icebergTable.getCatalogName();
+                result = "catalog";
+            }
+        };
+        var tupleDescriptor = new DescriptorTable().createTupleDescriptor("scan");
+        tupleDescriptor.setTable(icebergTable);
+
+        StarRocksConnectorException e = Assertions.assertThrows(StarRocksConnectorException.class,
+                () -> new IcebergScanNode(new PlanNodeId(0), tupleDescriptor, "IcebergScanNode",
+                        IcebergTableMORParams.EMPTY, IcebergMORParams.EMPTY, null));
+        Assertions.assertEquals(READ_REJECTED, e.getMessage());
+    }
+
     // Mocks catalog "catalog" and its table: the stored properties, the table's FileIO properties and the
     // properties returned by getCatalogProperties(). Returns the catalog's cloud configuration.
     private CloudConfiguration mockCatalog(Map<String, String> catalogProperties, Map<String, String> ioProperties,
@@ -357,12 +475,16 @@ public class IcebergTableSinkTest {
                 CloudConfigurationFactory.buildCloudConfigurationForStorage(catalogProperties);
         new Expectations() {
             {
-                icebergTable.getNativeTable();
-                result = nativeTable;
+                nativeTable.location();
+                result = new Delegate<String>() {
+                    String location() {
+                        return tableLocation;
+                    }
+                };
                 minTimes = 0;
 
-                nativeTable.location();
-                result = "s3://bucket/a";
+                icebergTable.getNativeTable();
+                result = nativeTable;
                 minTimes = 0;
 
                 nativeTable.io();
@@ -413,10 +535,18 @@ public class IcebergTableSinkTest {
         return catalogConfiguration;
     }
 
+    private void assertReadRejected() {
+        StarRocksConnectorException e = Assertions.assertThrows(StarRocksConnectorException.class,
+                () -> IcebergUtil.getVendedCloudConfigurationForRead("catalog", icebergTable));
+        Assertions.assertEquals(READ_REJECTED, e.getMessage());
+        // Writes keep their own message.
+        assertWriteRejected();
+    }
+
     private void assertWriteRejected() {
         StarRocksConnectorException e = Assertions.assertThrows(StarRocksConnectorException.class,
                 () -> IcebergUtil.getVendedCloudConfigurationForWrite("catalog", icebergTable));
-        Assertions.assertTrue(e.getMessage().contains("SSE-C"), e.getMessage());
+        Assertions.assertTrue(e.getMessage().startsWith("Writing to Iceberg tables backed by SSE-C"), e.getMessage());
     }
 
     private void assertPlaintextTableSseCRejected() {

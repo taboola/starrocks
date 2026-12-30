@@ -61,6 +61,8 @@ private:
 
     Status _init_jni_table_scanner(JNIEnv* env, RuntimeState* runtime_state);
 
+    std::string _init_params_message() const;
+
     Status _init_jni_method(JNIEnv* env);
 
     Status _get_next_chunk(JNIEnv* env, long* chunk_meta);
@@ -97,8 +99,10 @@ private:
     std::map<std::string, std::string> _jni_scanner_params;
     std::string _jni_scanner_factory_class;
 
-    const std::set<std::string> _skipped_log_jni_scanner_params = {"native_table", "split_info", "predicate_info",
-                                                                   "access_id",    "access_key", "read_session"};
+    // Encoded objects, and keys: fs_options_props holds the cloud properties, serialized_table the FileIO settings.
+    const std::set<std::string> _skipped_log_jni_scanner_params = {
+            "native_table", "split_info",   "predicate_info",   "access_id",
+            "access_key",   "read_session", "fs_options_props", "serialized_table"};
 
 private:
     long* _chunk_meta_ptr;

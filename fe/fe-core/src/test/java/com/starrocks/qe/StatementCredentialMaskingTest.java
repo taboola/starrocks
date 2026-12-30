@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.starrocks.qe;
 
+import com.google.common.base.Throwables;
 import com.starrocks.common.ExceptionChecker;
 import com.starrocks.common.util.CredentialMask;
 import com.starrocks.connector.parser.trino.TrinoParserUtils;
@@ -55,6 +56,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -143,11 +145,29 @@ public class StatementCredentialMaskingTest {
     // The same, adding each message to messages as soon as it is logged, so that body can wait for one.
     public static void captureLogs(List<String> messages, ExceptionChecker.ThrowingRunnable body,
                                    Class<?>... loggerClasses) throws Throwable {
+        captureEvents(event -> messages.add(event.getMessage().getFormattedMessage()), body, loggerClasses);
+    }
+
+    // The messages together with the stack traces of their exceptions, as the appenders print them.
+    public static String captureLogsWithTraces(ExceptionChecker.ThrowingRunnable body, Class<?>... loggerClasses)
+            throws Throwable {
+        StringBuffer logs = new StringBuffer();
+        captureEvents(event -> {
+            logs.append(event.getMessage().getFormattedMessage()).append('\n');
+            if (event.getThrown() != null) {
+                logs.append(Throwables.getStackTraceAsString(event.getThrown()));
+            }
+        }, body, loggerClasses);
+        return logs.toString();
+    }
+
+    private static void captureEvents(Consumer<LogEvent> consumer, ExceptionChecker.ThrowingRunnable body,
+                                      Class<?>... loggerClasses) throws Throwable {
         AbstractAppender collector = new AbstractAppender(
                 "statement-credential-masking-test", null, null, true, Property.EMPTY_ARRAY) {
             @Override
             public void append(LogEvent event) {
-                messages.add(event.getMessage().getFormattedMessage());
+                consumer.accept(event);
             }
         };
         List<Logger> loggers = Arrays.stream(loggerClasses)
@@ -360,5 +380,35 @@ public class StatementCredentialMaskingTest {
         assertTrue(messages.stream().anyMatch(m -> m.startsWith("StarRocks parse sql [" + shown + " WHERE] error")),
                 messages.toString());
         assertTrue(messages.stream().noneMatch(m -> m.contains(KEY.substring(0, 8))), messages.toString());
+    }
+
+    // A parser error quotes the wrong token on its own, so it is not logged next to a masked statement.
+    @ParameterizedTest
+    @MethodSource("shownStatements")
+    public void testParserErrorIsNotLoggedNextToMaskedStatement(String sql, String shown) throws Throwable {
+        for (RuntimeException failure : List.of(new ParsingException("bad " + KEY),
+                new io.trino.sql.parser.ParsingException("bad " + KEY),
+                assertThrows(UnsupportedException.class,
+                        () -> UnsupportedException.unsupportedException("bad " + KEY)))) {
+            mockTrinoParserToThrow(failure);
+            String logs = captureLogsWithTraces(() -> {
+                try {
+                    SqlParser.parse(sql, trinoDialect());
+                } catch (UnsupportedException e) {
+                    assertSame(failure, e);
+                }
+            }, SqlParser.class);
+            assertEquals(sql.equals(shown), logs.contains("bad " + KEY), logs);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("shownStatements")
+    public void testFallbackParserErrorIsNotLoggedNextToMaskedStatement(String sql, String shown) throws Throwable {
+        mockTrinoParserToThrow(new ParsingException("mock"));
+        // The parser error quotes the string that follows the statement.
+        String logs = captureLogsWithTraces(() -> assertThrows(StarRocksPlannerException.class,
+                () -> SqlParser.parse(sql + " LIMIT 'unexpected'", trinoDialect())), SqlParser.class);
+        assertEquals(sql.equals(shown), logs.contains("at line 1, column"), logs);
     }
 }

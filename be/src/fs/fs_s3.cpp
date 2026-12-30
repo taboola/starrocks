@@ -492,17 +492,19 @@ bool sse_c_requested_in_options(const FSOptions& options) {
     return sse_c_properties_from_options(options) != nullptr;
 }
 
-static void apply_sse_c_from_options(io::S3InputStream* input_stream, const FSOptions& options) {
+static Status apply_sse_c_from_options(io::S3InputStream* input_stream, const FSOptions& options) {
     const auto* properties = sse_c_properties_from_options(options);
     if (properties == nullptr) {
-        return;
+        return Status::OK();
     }
     auto key_itr = properties->find(AWS_S3_SSE_KEY);
     if (key_itr == properties->end() || key_itr->second.empty()) {
-        return;
+        return Status::InvalidArgument(
+                fmt::format("{} = {} requires {}", AWS_S3_SSE_TYPE, AWS_S3_SSE_TYPE_SSE_C, AWS_S3_SSE_KEY));
     }
     auto md5_itr = properties->find(AWS_S3_SSE_KEY_MD5);
     input_stream->set_sse_customer_key(key_itr->second, md5_itr != properties->end() ? md5_itr->second : std::string());
+    return Status::OK();
 }
 
 StatusOr<std::unique_ptr<RandomAccessFile>> S3FileSystem::new_random_access_file(const RandomAccessFileOptions& opts,
@@ -515,7 +517,7 @@ StatusOr<std::unique_ptr<RandomAccessFile>> S3FileSystem::new_random_access_file
     auto read_ahead_size = read_ahead_size_from_options(_options);
     auto input_stream =
             std::make_unique<io::S3InputStream>(std::move(client), uri.bucket(), uri.key(), read_ahead_size);
-    apply_sse_c_from_options(input_stream.get(), _options);
+    RETURN_IF_ERROR(apply_sse_c_from_options(input_stream.get(), _options));
     return RandomAccessFile::from(std::move(input_stream), path, false, opts.encryption_info);
 }
 
@@ -529,7 +531,7 @@ StatusOr<std::unique_ptr<RandomAccessFile>> S3FileSystem::new_random_access_file
     auto read_ahead_size = read_ahead_size_from_options(_options);
     auto input_stream =
             std::make_unique<io::S3InputStream>(std::move(client), uri.bucket(), uri.key(), read_ahead_size);
-    apply_sse_c_from_options(input_stream.get(), _options);
+    RETURN_IF_ERROR(apply_sse_c_from_options(input_stream.get(), _options));
     if (file_info.size.has_value()) {
         input_stream->set_size(file_info.size.value());
     }
@@ -546,7 +548,7 @@ StatusOr<std::unique_ptr<SequentialFile>> S3FileSystem::new_sequential_file(cons
     auto read_ahead_size = read_ahead_size_from_options(_options);
     auto input_stream =
             std::make_unique<io::S3InputStream>(std::move(client), uri.bucket(), uri.key(), read_ahead_size);
-    apply_sse_c_from_options(input_stream.get(), _options);
+    RETURN_IF_ERROR(apply_sse_c_from_options(input_stream.get(), _options));
 
     return SequentialFile::from(std::move(input_stream), path, opts.encryption_info);
 }

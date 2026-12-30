@@ -22,10 +22,18 @@ import com.starrocks.connector.share.credential.CloudConfigurationConstants;
 import com.starrocks.fs.hdfs.HdfsFsManager;
 import com.starrocks.sql.ast.CreateRoutineLoadStmt;
 import com.starrocks.sql.ast.LoadStmt;
+import com.starrocks.sql.parser.AstBuilder;
+import com.starrocks.sql.parser.CaseInsensitiveStream;
+import com.starrocks.sql.parser.StarRocksLexer;
+import org.antlr.v4.runtime.CharStreams;
+import org.antlr.v4.runtime.CommonToken;
+import org.antlr.v4.runtime.Token;
 
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Utility class to redact sensitive credentials from SQL strings.
@@ -107,30 +115,22 @@ public class SqlCredentialRedactor {
         }
     }
 
-    // Simplified pattern to match any key-value pair in SQL
-    // This pattern handles cases like:
-    // "key"="value"
-    // 'key'='value'
-    // key=value
-    // 'key='value
-    // "key="value
-    // 'key=value'
-    // "key=value"
-    // key'=value'
-    // key"=value"
-    // key'='value
-    // key"="value
-    // Values can contain spaces and span multiple lines, separated by commas
-    private static final int MAX_KEY_LENGTH =
-            CREDENTIAL_KEYS.stream().map(String::length).max(Integer::compareTo).orElse(1);
-    // NOTE: MAX_KEY_LENGTH is used to avoid matching too many characters of a long string
+    // What may stand around "=": spaces and comments
+    private static final String TRIVIA = "(?:[\\s\\x{3000}]|--[^\\r\\n]*|/\\*(?:[^*]|\\*+[^*/])*\\*+/)*";
+
+    // A credential key in quotes, "=" and its value. Only the credential keys are matched, so that the pair of
+    // another key can't take the quote that starts a credential key. The tokens don't show a pair in text that
+    // doesn't parse or in SQL inside a string literal, where the quotes can be escaped.
     private static final Pattern KEY_VALUE_PATTERN = Pattern.compile(
-            "([\"'])" +                                    // quote
-                    "([^\"'=\\s,()]{1," + MAX_KEY_LENGTH + "})" + // key
-                    "([\"'])" +                                  // quote
-                    "\\s*=\\s*" +                                 // =
-                    "(?:'((?:[^'\\\\]|\\\\.)*)'|\"((?:[^\"\\\\]|\\\\.)*)\"|([^,()\\n]*))",
-            Pattern.DOTALL | Pattern.MULTILINE
+            "([\"']\\s*(?i:" + CREDENTIAL_KEYS.stream()
+                    .map(Pattern::quote)
+                    .collect(Collectors.joining("|")) + ")\\s*\\\\*[\"'])" +
+                    TRIVIA + "=" + TRIVIA +
+                    // A quoted value, with doubled quotes. An already masked value is matched alone, so that the text
+                    // behind it stays.
+                    "(?:'(?:[^'\\\\]|\\\\.|'')*'|\"(?:[^\"\\\\]|\\\\.|\"\")*\"|" + Pattern.quote(CredentialMask.SHORT) +
+                    "|[^,()\\n]*)",
+            Pattern.DOTALL
     );
 
     private static final Pattern IDENTIFIED_BY_PATTERN = Pattern.compile(
@@ -164,7 +164,8 @@ public class SqlCredentialRedactor {
         if (sql == null || sql.isEmpty()) {
             return false;
         }
-        String lower = sql.toLowerCase(Locale.ROOT);
+        // The parser drops backslashes in names.
+        String lower = sql.toLowerCase(Locale.ROOT).replace("\\", "");
         for (String key : CREDENTIAL_KEYS_LOWERCASE) {
             if (lower.indexOf(key) >= 0) {
                 return true;
@@ -196,49 +197,122 @@ public class SqlCredentialRedactor {
             return sql;
         }
 
-        sql = redactKeyValueCredentials(sql);
+        sql = redactByTokens(sql);
+        sql = KEY_VALUE_PATTERN.matcher(sql).replaceAll("$1 = " + CredentialMask.SHORT);
         sql = redactSqlCredentialClause(sql, IDENTIFIED_BY_PATTERN, 1, 2, 3);
         sql = redactIdentifiedWithClause(sql);
         sql = redactSqlCredentialClause(sql, SET_PASSWORD_PATTERN, 1, 2, 3, 4);
         return sql;
     }
 
-    private static String redactKeyValueCredentials(String sql) {
-        Matcher matcher = KEY_VALUE_PATTERN.matcher(sql);
-        StringBuilder result = new StringBuilder(sql.length() + 100);
+    /**
+     * The exception to log next to the statement. A parser or analyzer message can quote a secret on its own, where
+     * nothing marks it as one, so for a statement that {@link #redact(String)} changes this is a copy that keeps
+     * only the class names and the stack traces. Otherwise it is the exception itself.
+     */
+    public static Throwable redactException(String sql, Throwable error) {
+        return Objects.equals(redact(sql), sql) ? error : withoutMessages(error, 16);
+    }
 
-        int lastEnd = 0;
-        while (matcher.find()) {
-            String keyPrefix = matcher.group(1) != null ? matcher.group(1) : "";
-            String key = matcher.group(2);
-            String keySuffix = matcher.group(3) != null ? matcher.group(3) : "";
-
-            // Check if this key should be redacted (case-insensitive)
-            if (CREDENTIAL_KEYS_LOWERCASE.contains(key.toLowerCase(Locale.ROOT))) {
-                // Append text before the match
-                result.append(sql, lastEnd, matcher.start());
-
-                // Build replacement for redacted value
-                String replacement;
-                if (matcher.group(4) != null && matcher.group(5) != null) {
-                    // Quoted value case
-                    String valueQuote = matcher.group(4);
-                    replacement = keyPrefix + key + keySuffix + " = " + valueQuote + CredentialMask.SHORT + valueQuote;
-                } else {
-                    // Unquoted value case
-                    replacement = keyPrefix + key + keySuffix + " = " + CredentialMask.SHORT;
-                }
-                result.append(replacement);
-            } else {
-                // Not a credential key, append original match
-                result.append(sql, lastEnd, matcher.end());
-            }
-            lastEnd = matcher.end();
+    // A chain of causes can be very long or run in a circle, so only the first ones are copied.
+    private static Throwable withoutMessages(Throwable error, int causes) {
+        Throwable cause = error.getCause();
+        if (cause != null) {
+            cause = causes > 0 ? withoutMessages(cause, causes - 1) : new Throwable("further causes omitted");
         }
+        Throwable copy = new Throwable(error.getClass().getName(), cause);
+        copy.setStackTrace(error.getStackTrace());
+        return copy;
+    }
 
-        // Append remaining text
-        result.append(sql, lastEnd, sql.length());
-        return result.toString();
+    // Masks secrets by the tokens of the SQL lexer, which skips comments and spaces exactly as the parser does.
+    private static String redactByTokens(String sql) {
+        StarRocksLexer lexer = new StarRocksLexer(new CaseInsensitiveStream(CharStreams.fromString(sql)));
+        lexer.removeErrorListeners();
+        StringBuilder result = new StringBuilder(sql.length());
+        // Token positions count code points: copied is the position in chars of the code point copiedCodePoints.
+        int copied = 0;
+        int copiedCodePoints = 0;
+        // The four tokens before the current one, prev1 the closest
+        Token prev1 = new CommonToken(Token.INVALID_TYPE);
+        Token prev2 = prev1;
+        Token prev3 = prev1;
+        Token prev4 = prev1;
+        boolean inSet = false;
+        boolean inSetPassword = false;
+        for (Token token = lexer.nextToken(); token.getType() != Token.EOF; token = lexer.nextToken()) {
+            if (token.getChannel() != Token.DEFAULT_CHANNEL) {
+                continue;
+            }
+            // "/" and "*" side by side are an unclosed comment: the text can't parse, and the lexer would search
+            // for the end of the comment again from every later "/*".
+            if (token.getType() == StarRocksLexer.ASTERISK_SYMBOL && prev1.getType() == StarRocksLexer.SLASH_SYMBOL
+                    && prev1.getStopIndex() + 1 == token.getStartIndex()) {
+                break;
+            }
+            if (prev1.getType() == Token.INVALID_TYPE || prev1.getType() == StarRocksLexer.SEMICOLON) {
+                inSet = token.getType() == StarRocksLexer.SET;
+                inSetPassword = false;
+            } else if (inSet && token.getType() == StarRocksLexer.PASSWORD
+                    && (prev1.getType() == StarRocksLexer.SET || ",".equals(prev1.getText()))) {
+                inSetPassword = true;
+            } else if (inSet && ",".equals(token.getText())) {
+                inSetPassword = false;
+            }
+
+            if (isString(token)) {
+                // The position in code points where the replaced text starts
+                int start = -1;
+                String mask = null;
+                if (prev1.getType() == StarRocksLexer.EQ && isString(prev2) && isCredentialName(prev2.getText())) {
+                    // <name> = <value>
+                    start = prev2.getStopIndex() + 1;
+                    mask = " = " + CredentialMask.SHORT;
+                } else if (isIdentifiedPassword(prev1, prev2, prev3, prev4)
+                        // SET PASSWORD [FOR <user>] = [PASSWORD (] <password>
+                        || inSetPassword && (prev1.getType() == StarRocksLexer.EQ
+                                || prev2.getType() == StarRocksLexer.PASSWORD && prev3.getType() == StarRocksLexer.EQ)) {
+                    start = token.getStartIndex();
+                    char quote = token.getText().charAt(0);
+                    mask = quote + CredentialMask.SHORT + quote;
+                }
+                if (mask != null) {
+                    int end = sql.offsetByCodePoints(copied, start - copiedCodePoints);
+                    result.append(sql, copied, end).append(mask);
+                    copied = sql.offsetByCodePoints(end, token.getStopIndex() + 1 - start);
+                    copiedCodePoints = token.getStopIndex() + 1;
+                }
+            }
+            prev4 = prev3;
+            prev3 = prev2;
+            prev2 = prev1;
+            prev1 = token;
+        }
+        return result.append(sql, copied, sql.length()).toString();
+    }
+
+    // Whether the string after these tokens is the password of IDENTIFIED BY [PASSWORD] or of
+    // IDENTIFIED WITH <plugin> (BY | AS). The LDAP plugin takes a distinguished name, not a password.
+    private static boolean isIdentifiedPassword(Token prev1, Token prev2, Token prev3, Token prev4) {
+        if (prev1.getType() == StarRocksLexer.PASSWORD) {
+            return prev2.getType() == StarRocksLexer.BY && prev3.getType() == StarRocksLexer.IDENTIFIED;
+        }
+        if (prev1.getType() == StarRocksLexer.BY && prev2.getType() == StarRocksLexer.IDENTIFIED) {
+            return true;
+        }
+        return (prev1.getType() == StarRocksLexer.BY || prev1.getType() == StarRocksLexer.AS)
+                && prev3.getType() == StarRocksLexer.WITH && prev4.getType() == StarRocksLexer.IDENTIFIED
+                && !LDAP_SIMPLE_AUTH_PLUGIN.equalsIgnoreCase(prev2.getText());
+    }
+
+    private static boolean isString(Token token) {
+        return token.getType() == StarRocksLexer.SINGLE_QUOTED_TEXT || token.getType() == StarRocksLexer.DOUBLE_QUOTED_TEXT;
+    }
+
+    // The name as the parser reads it: unescaped, and trimmed as a property key is.
+    private static boolean isCredentialName(String quotedName) {
+        return CREDENTIAL_KEYS_LOWERCASE.contains(AstBuilder.escapeBackSlash(quotedName.substring(1, quotedName.length() - 1))
+                .trim().toLowerCase(Locale.ROOT));
     }
 
     private static String redactIdentifiedWithClause(String sql) {

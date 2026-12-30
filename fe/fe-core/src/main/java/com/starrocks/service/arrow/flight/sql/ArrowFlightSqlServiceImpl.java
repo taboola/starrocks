@@ -28,6 +28,7 @@ import com.starrocks.common.InvalidConfException;
 import com.starrocks.common.Pair;
 import com.starrocks.common.ThreadPoolManager;
 import com.starrocks.common.util.DebugUtil;
+import com.starrocks.common.util.SqlCredentialRedactor;
 import com.starrocks.qe.GlobalVariable;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.service.arrow.flight.sql.session.ArrowFlightSqlSessionManager;
@@ -946,7 +947,8 @@ public class ArrowFlightSqlServiceImpl implements FlightSqlProducer, AutoCloseab
             }
         } catch (Exception e) {
             LOG.warn("[ARROW] Failed to analyze query for schema in createPreparedStatement, " +
-                    "falling back to placeholder schema. query={}", query, e);
+                    "falling back to placeholder schema. query={}", SqlCredentialRedactor.redact(query),
+                    SqlCredentialRedactor.redactException(query, e));
             return buildPlaceholderSchema();
         }
     }

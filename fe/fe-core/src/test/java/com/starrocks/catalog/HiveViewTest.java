@@ -16,13 +16,19 @@ package com.starrocks.catalog;
 
 import com.google.common.collect.Lists;
 import com.starrocks.sql.ast.TableRelation;
+import com.starrocks.sql.common.StarRocksPlannerException;
 import org.junit.jupiter.api.Test;
 
 import java.util.Collections;
 import java.util.List;
 
+import static com.starrocks.qe.StatementCredentialMaskingTest.KEY;
+import static com.starrocks.qe.StatementCredentialMaskingTest.captureLogsWithTraces;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class HiveViewTest {
     @Test
@@ -39,5 +45,16 @@ public class HiveViewTest {
         assertNull(cteRelation.getName().getCatalog());
         assertEquals("hive_catalog", tableRelation.getName().getCatalog());
         assertEquals("sample_db", tableRelation.getName().getDb());
+    }
+
+    @Test
+    public void testViewDefinitionThatDoesNotParseIsMasked() throws Throwable {
+        HiveView view = new HiveView(1L, "hive_catalog", "sample_db", "test_view", Collections.emptyList(),
+                "SELECT 'aws.s3.sse.customer_key' = '" + KEY + "' FROM t LIMIT '" + KEY + "'", HiveView.Type.Hive);
+
+        String logs = captureLogsWithTraces(
+                () -> assertThrows(StarRocksPlannerException.class, view::getQueryStatement), HiveView.class);
+        assertTrue(logs.contains("stmt is SELECT 'aws.s3.sse.customer_key' = *** FROM t"), logs);
+        assertFalse(logs.contains("sse.customer_key' = '") || logs.contains("Detail message"), logs);
     }
 }

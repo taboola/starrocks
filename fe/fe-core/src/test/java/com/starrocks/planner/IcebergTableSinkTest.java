@@ -131,9 +131,9 @@ public class IcebergTableSinkTest {
             }
         };
 
-        TupleDescriptor desc = new TupleDescriptor(new TupleId(0));
         Assertions.assertSame(failure, Assertions.assertThrows(StarRocksConnectorException.class,
-                () -> new IcebergTableSink(icebergTable, desc, false, sessionVariable, null)));
+                () -> new IcebergTableSink(icebergTable, new DescriptorTable().createTupleDescriptor(), false,
+                        sessionVariable, null)));
     }
 
     @Test

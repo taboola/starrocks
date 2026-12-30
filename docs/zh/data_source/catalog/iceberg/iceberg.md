@@ -600,15 +600,16 @@ AWS S3 的 `StorageCredentialParams`：
 
 :::note
 
-- SSE-C 只能通过 `aws.s3.sse.*` 配置。如果 Catalog 设置了 Iceberg 自带的 `s3.sse.type = custom`（无论是否带 `iceberg.catalog.` 前缀），或任何 `iceberg.catalog.aws.s3.sse.*` 属性，该 Catalog 会被拒绝。由于 `ALTER CATALOG` 无法删除旧属性，已经使用上述写法的 Catalog 必须先删除，再改用 `aws.s3.sse.*` 重新创建。请先记录该 Catalog 已授予的权限：这些权限不会带到新的 Catalog。REST 服务端针对某个表下发的 `s3.sse.*` 设置仍受支持，BE 使用与 FE 相同的密钥。
-- 只有在同时存在 AWS 凭证配置时，BE 才会收到客户密钥。因此，SSE-C Catalog 需要由 REST Catalog 下发的 S3 Vended Credential，或在 Catalog 中显式指定一种 `aws.s3` 认证方式，例如使用 AWS 默认凭证链的 `aws.s3.use_aws_sdk_default_behavior = true`。两者都没有时，元数据可以读取，但数据读取会失败。
-- `aws.s3.sse.*` 由通用的 AWS 凭证加载器解析，因此 SSE-C 同样会对其他基于 S3 的 Catalog（Hive、Hudi、Delta Lake）以及读取相同对象的 `FILES()` 和 broker load 生效。对于这些场景，读取可以成功，但写入会在 BE 失败，且没有 FE 预检查。
-- SSE-C 由原生 S3 reader 应用。`libhdfs` 回退路径（`fallback_to_hadoop_fs_list` 包含 `s3://` 或 `s3a://`）不会发送 SSE-C 请求头，因此经由该路径的读取会失败。
+- SSE-C 只能通过 `aws.s3.sse.*` 配置。如果 Catalog 设置了 Iceberg 自带的 `s3.sse.type = custom`（无论是否带 `iceberg.catalog.` 前缀），或任何 `iceberg.catalog.aws.s3.sse.*` 属性，该 Catalog 会被拒绝。由于 `ALTER CATALOG` 无法删除旧属性，已经使用上述写法的 Catalog 必须先删除，再改用 `aws.s3.sse.*` 重新创建。请先记录该 Catalog 已授予的权限：这些权限不会带到新的 Catalog。REST 服务端针对某个表下发的 `s3.sse.*` 设置仍受支持，BE 使用与 FE 相同的密钥。StarRocks 从 `loadTable` 响应的 `config` 中读取这些设置；服务端仅在 `storage-credentials` 中下发的设置不会生效。服务端下发 `s3.sse.type = custom` 的表是只读的，即使所在 Catalog 未配置 SSE-C：对它的写入、DELETE、TRUNCATE TABLE、ALTER TABLE 和 DROP TABLE 都会被拒绝。
+- 只有在同时存在 AWS 凭证配置时，BE 才会收到客户密钥。因此，SSE-C Catalog 需要由 REST Catalog 下发的 S3 Vended Credential，或在 Catalog 中显式指定一种 `aws.s3` 认证方式，例如使用 AWS 默认凭证链的 `aws.s3.use_aws_sdk_default_behavior = true`。两者都没有时，元数据可以读取，但需要读取 S3 上 Iceberg 表数据的查询（包括对该查询执行 `EXPLAIN`）会失败，错误信息会说明需要设置什么。
+- `aws.s3.sse.*` 由通用的 AWS 凭证加载器解析，因此 SSE-C 同样会对其他基于 S3 的 Catalog（Hive、Hudi、Delta Lake）以及读取相同对象的 `FILES()` 和 broker load 生效。对于这些场景，读取可以成功，但使用原生 S3 writer 的写入会在 BE 失败，且没有 FE 预检查。
+- SSE-C 由原生 S3 reader 应用。`libhdfs` 回退路径（`fallback_to_hadoop_fs_list` 包含 `s3://` 或 `s3a://`）不会发送 SSE-C 请求头，因此经由该路径的读取会失败。经由该路径的写入不会被拒绝，写出的对象不会用客户密钥加密。
 - 解密后的内容可能会被缓存（包括缓存在本地磁盘上），而任何缓存键都不包含客户密钥。因此缓存命中时会跳过 S3 的密钥校验：另一个 Catalog，或通过 `ALTER CATALOG` 更换密钥后的同一个 Catalog，可能读取到已缓存的解密内容。这些缓存是全局的，而非按 Catalog 划分：
   - BE 上的 Data Cache 数据块（包括从对等节点读取的数据块）：由会话变量 `enable_scan_datacache` 和 BE 配置项 `datacache_enable` 控制。
   - BE 上的 Parquet Footer 缓存和 Page Cache：由会话变量 `enable_file_metacache` 和 `enable_file_pagecache` 控制，两者默认均为 `true`，且独立于 `enable_scan_datacache`。将 `datacache_enable` 设置为 `false` 也会关闭它们。
   - FE 上的 Iceberg 元数据文件缓存：默认关闭，因为 `iceberg_metadata_cache_max_entry_size` 为 `0`（`iceberg_metadata_memory_cache_capacity` 也为 `0`，`enable_iceberg_metadata_disk_cache` 为 `false`）。FE 只读取一次这些参数，因此修改后需要重启 FE 才能生效。
 - 请勿在读取 SSE-C Catalog 的 BE/CN 节点上启用 AWS SDK 的 trace/debug 日志（`aws_sdk_logging_trace_enabled`）：SDK 会将请求头（包含客户密钥）记录到日志中。当 `sys_log_level` 为 `DEBUG` 时，FE 上也会发生同样的情况，因此使用 SSE-C Catalog 时请勿使用该级别。
+- 对外部 Catalog 执行 `BACKUP` 时，其属性（包括客户密钥）会以未脱敏的形式存储在备份仓库中。请限制对该仓库的访问。
 
 :::
 

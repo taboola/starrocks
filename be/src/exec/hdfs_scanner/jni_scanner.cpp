@@ -113,24 +113,15 @@ Status JniScanner::_init_jni_table_scanner(JNIEnv* env, RuntimeState* runtime_st
             env->GetMethodID(hashmap_class, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;");
     RETURN_IF_ERROR(_check_jni_exception(env, "Failed to get the HashMap methods."));
 
-    std::string message = "Initialize a scanner with parameters: ";
     for (const auto& it : _jni_scanner_params) {
         jstring key = env->NewStringUTF(it.first.c_str());
         jstring value = env->NewStringUTF(it.second.c_str());
-        // skip encoded object
-        if (_skipped_log_jni_scanner_params.find(it.first) == _skipped_log_jni_scanner_params.end()) {
-            message.append(it.first);
-            message.append("->");
-            message.append(it.second);
-            message.append(", ");
-        }
-
         env->CallObjectMethod(hashmap_object, hashmap_put, key, value);
         env->DeleteLocalRef(key);
         env->DeleteLocalRef(value);
     }
     env->DeleteLocalRef(hashmap_class);
-    LOG(INFO) << message;
+    LOG(INFO) << _init_params_message();
 
     int fetch_size = runtime_state->chunk_size();
     _jni_scanner_obj = env->NewObject(_jni_scanner_cls, scanner_constructor, fetch_size, hashmap_object);
@@ -139,6 +130,19 @@ Status JniScanner::_init_jni_table_scanner(JNIEnv* env, RuntimeState* runtime_st
     RETURN_IF_ERROR(_check_jni_exception(env, "Failed to initialize a scanner instance."));
 
     return Status::OK();
+}
+
+std::string JniScanner::_init_params_message() const {
+    std::string message = "Initialize a scanner with parameters: ";
+    for (const auto& it : _jni_scanner_params) {
+        if (_skipped_log_jni_scanner_params.find(it.first) == _skipped_log_jni_scanner_params.end()) {
+            message.append(it.first);
+            message.append("->");
+            message.append(it.second);
+            message.append(", ");
+        }
+    }
+    return message;
 }
 
 Status JniScanner::_get_next_chunk(JNIEnv* env, long* chunk_meta) {

@@ -139,7 +139,7 @@ public class StorageVolumeTest {
     }
 
     @Test
-    public void testSseCRejectedOnAlter() throws AnalysisException, DdlException {
+    public void testSseCRejectedOnAlter() throws DdlException {
         Map<String, String> storageParams = new HashMap<>();
         storageParams.put(AWS_S3_REGION, "region");
         storageParams.put(AWS_S3_ENDPOINT, "endpoint");

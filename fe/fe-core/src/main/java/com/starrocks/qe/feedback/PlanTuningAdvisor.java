@@ -19,6 +19,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.starrocks.common.profile.Tracers;
+import com.starrocks.common.util.SqlCredentialRedactor;
 import com.starrocks.qe.feedback.skeleton.ScanNode;
 import com.starrocks.qe.feedback.skeleton.SkeletonNode;
 import com.starrocks.server.GlobalStateMgr;
@@ -165,7 +166,7 @@ public class PlanTuningAdvisor {
         for (Map.Entry<PlanTuningCacheKey, OperatorTuningGuides> entry : cache.asMap().entrySet()) {
             List<String> row = Lists.newArrayList();
             row.add(entry.getValue().getOriginalQueryId().toString());
-            row.add(entry.getKey().getSql());
+            row.add(SqlCredentialRedactor.redact(entry.getKey().getSql()));
             row.add(String.valueOf(entry.getValue().getOriginalTimeCost()));
             row.add(entry.getValue().getTuneGuidesInfo(false));
             row.add(String.valueOf(entry.getValue().getAvgTunedTimeCost()));

@@ -561,15 +561,16 @@ AWS S3 用の `StorageCredentialParams`:
 
 :::note
 
-- SSE-C は `aws.s3.sse.*` で設定してください。Iceberg 独自の `s3.sse.type = custom` (`iceberg.catalog.` プレフィックスの有無を問いません) や、`iceberg.catalog.aws.s3.sse.*` のプロパティを設定したカタログは拒否されます。`ALTER CATALOG` では古いプロパティを削除できないため、これらの記法をすでに使用しているカタログは、いったん削除してから `aws.s3.sse.*` を使用して作り直してください。付与済みの権限は新しいカタログに引き継がれないため、事前に控えておいてください。REST サーバーがテーブルに対して送信する `s3.sse.*` の設定は引き続きサポートされ、BE は FE と同じキーを使用します。
-- BE が顧客キーを受け取るのは、AWS の認証情報の構成も併せて渡される場合のみです。そのため SSE-C カタログには、REST カタログから払い出される S3 の Vended Credential か、カタログで明示的に指定した `aws.s3` の認証方法 (例: AWS のデフォルト認証情報チェーンを使用する `aws.s3.use_aws_sdk_default_behavior = true`) が必要です。どちらもない場合、メタデータは読み取れますが、データの読み取りは失敗します。
-- `aws.s3.sse.*` は汎用の AWS 認証情報ローダーで解析されるため、SSE-C は他の S3 ベースのカタログ (Hive、Hudi、Delta Lake) や、同じオブジェクトを読み取る `FILES()`・broker load にも適用されます。これらでは読み取りは成功しますが、書き込みは FE の事前チェックなしに BE で失敗します。
-- SSE-C はネイティブ S3 リーダーによって適用されます。`libhdfs` フォールバック (`fallback_to_hadoop_fs_list` に `s3://` または `s3a://` を含む場合) は SSE-C ヘッダーを送信しないため、そこを経由した読み取りは失敗します。
+- SSE-C は `aws.s3.sse.*` で設定してください。Iceberg 独自の `s3.sse.type = custom` (`iceberg.catalog.` プレフィックスの有無を問いません) や、`iceberg.catalog.aws.s3.sse.*` のプロパティを設定したカタログは拒否されます。`ALTER CATALOG` では古いプロパティを削除できないため、これらの記法をすでに使用しているカタログは、いったん削除してから `aws.s3.sse.*` を使用して作り直してください。付与済みの権限は新しいカタログに引き継がれないため、事前に控えておいてください。REST サーバーがテーブルに対して送信する `s3.sse.*` の設定は引き続きサポートされ、BE は FE と同じキーを使用します。StarRocks はこの設定を `loadTable` レスポンスの `config` から読み取ります。サーバーが `storage-credentials` でのみ送信する設定は使用されません。サーバーが `s3.sse.type = custom` を送信するテーブルは、SSE-C を設定していないカタログでも読み取り専用です。書き込み、DELETE、TRUNCATE TABLE、ALTER TABLE、DROP TABLE は拒否されます。
+- BE が顧客キーを受け取るのは、AWS の認証情報の構成も併せて渡される場合のみです。そのため SSE-C カタログには、REST カタログから払い出される S3 の Vended Credential か、カタログで明示的に指定した `aws.s3` の認証方法 (例: AWS のデフォルト認証情報チェーンを使用する `aws.s3.use_aws_sdk_default_behavior = true`) が必要です。どちらもない場合、メタデータは読み取れますが、S3 上の Iceberg テーブルのデータを読み取る必要があるクエリは（そのクエリの `EXPLAIN` も含めて）、設定すべき内容を示すエラーで失敗します。
+- `aws.s3.sse.*` は汎用の AWS 認証情報ローダーで解析されるため、SSE-C は他の S3 ベースのカタログ (Hive、Hudi、Delta Lake) や、同じオブジェクトを読み取る `FILES()`・broker load にも適用されます。これらでは読み取りは成功しますが、ネイティブ S3 ライターを使用する書き込みは FE の事前チェックなしに BE で失敗します。
+- SSE-C はネイティブ S3 リーダーによって適用されます。`libhdfs` フォールバック (`fallback_to_hadoop_fs_list` に `s3://` または `s3a://` を含む場合) は SSE-C ヘッダーを送信しないため、そこを経由した読み取りは失敗します。そこを経由した書き込みは拒否されず、書き込まれたオブジェクトは顧客キーで暗号化されません。
 - 復号されたコンテンツは、ローカルディスクを含むキャッシュに保存されることがあります。どのキャッシュキーにも顧客キーは含まれないため、キャッシュヒット時には S3 のキー検証がスキップされます。別のカタログや、`ALTER CATALOG` で別のキーに変更した同じカタログが、キャッシュされた復号済みコンテンツを読み取る可能性があります。これらのキャッシュはカタログ単位ではなくグローバルです。
   - BE の Data Cache ブロック (ピアノードから読み取るブロックを含む): セッション変数 `enable_scan_datacache` と BE の設定項目 `datacache_enable` で制御します。
   - BE の Parquet フッターキャッシュと Page Cache: セッション変数 `enable_file_metacache` と `enable_file_pagecache` で制御します。どちらもデフォルトは `true` で、`enable_scan_datacache` とは独立しています。`datacache_enable` を `false` に設定すると、これらも無効になります。
   - FE の Iceberg メタデータファイルキャッシュ: `iceberg_metadata_cache_max_entry_size` が `0` のため、デフォルトでは無効です (`iceberg_metadata_memory_cache_capacity` も `0`、`enable_iceberg_metadata_disk_cache` は `false` です)。FE はこれらのパラメーターを一度だけ読み込むため、変更を反映するには FE の再起動が必要です。
 - SSE-C カタログを読み取る BE/CN ノードで AWS SDK のトレース/デバッグログ (`aws_sdk_logging_trace_enabled`) を有効にしないでください。SDK はリクエストヘッダー (顧客キーを含む) をログに記録します。`sys_log_level` が `DEBUG` の場合は FE でも同じことが起こるため、SSE-C カタログを使用する場合はこのレベルを使用しないでください。
+- 外部カタログの `BACKUP` は、顧客キーを含むカタログのプロパティをマスクせずにバックアップリポジトリに保存します。リポジトリへのアクセスを制限してください。
 
 :::
 

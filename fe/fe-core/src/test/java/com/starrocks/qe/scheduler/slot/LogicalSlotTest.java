@@ -29,7 +29,11 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 public class LogicalSlotTest {
     @Mocked
@@ -41,6 +45,24 @@ public class LogicalSlotTest {
         return new LogicalSlot(UUIDUtil.genTUniqueId(), "fe", WarehouseManager.DEFAULT_WAREHOUSE_ID,
                 LogicalSlot.ABSENT_GROUP_ID, numSlots, 0, 0, 0,
                 0, 0);
+    }
+
+    // The statement is masked before it is cut: a password without its closing quote is not recognised.
+    @Test
+    public void testExtraMessageQueryIsMasked() {
+        ConnectContext connectContext = mock(ConnectContext.class, RETURNS_DEEP_STUBS);
+        when(connectContext.getExecutor().getOriginStmtInString()).thenReturn("SET PASSWORD='Zq7Xw9Kv3Jm5Ry1D'");
+        when(connectContext.getExecutor().getRedactedOriginStmtInString()).thenCallRealMethod();
+        assertEquals("SET PASSWORD='**", new LogicalSlot.ExtraMessage(connectContext).getQuery());
+    }
+
+    @Test
+    public void testExtraMessageShortQueryWithManySpaces() {
+        ConnectContext connectContext = mock(ConnectContext.class, RETURNS_DEEP_STUBS);
+        when(connectContext.getExecutor().getOriginStmtInString())
+                .thenReturn(" ".repeat(20) + "SELECT 1" + " ".repeat(20));
+        when(connectContext.getExecutor().getRedactedOriginStmtInString()).thenCallRealMethod();
+        assertEquals("SELECT 1", new LogicalSlot.ExtraMessage(connectContext).getQuery());
     }
 
     @Test

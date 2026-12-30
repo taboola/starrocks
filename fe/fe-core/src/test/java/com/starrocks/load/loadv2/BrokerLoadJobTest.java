@@ -57,8 +57,10 @@ import com.starrocks.load.FailMsg;
 import com.starrocks.metric.MetricRepo;
 import com.starrocks.persist.EditLog;
 import com.starrocks.persist.NextIdLog;
+import com.starrocks.persist.OriginStatementInfo;
 import com.starrocks.persist.WALApplier;
 import com.starrocks.qe.ConnectContext;
+import com.starrocks.qe.SessionVariable;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.sql.ast.AlterLoadStmt;
 import com.starrocks.sql.ast.BrokerDesc;
@@ -96,6 +98,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.atomic.AtomicInteger;
+
+import static com.starrocks.qe.StatementCredentialMaskingTest.KEY;
+import static com.starrocks.qe.StatementCredentialMaskingTest.captureLogsWithTraces;
 
 public class BrokerLoadJobTest {
 
@@ -1306,5 +1311,25 @@ public class BrokerLoadJobTest {
             }
         }
         Assertions.fail("expected MetaNotFoundException in the cause chain, got: " + thrown);
+    }
+
+    @Test
+    public void testAnalyzeFailureIsLoggedMasked() throws Throwable {
+        new MockUp<LoadJob>() {
+            @Mock
+            public void cancelJobWithoutCheck(FailMsg failMsg, boolean abortTxn, boolean needLog) {
+            }
+        };
+        BrokerLoadJob job = new BrokerLoadJob();
+        // The parser error quotes the string that follows the statement.
+        Deencapsulation.setField(job, "originStmt", new OriginStatementInfo(
+                "LOAD LABEL l (DATA INFILE('p') INTO TABLE t) WITH BROKER (\"aws.s3.sse.customer_key\" = \"" + KEY
+                        + "\") 'unexpected'", 0));
+        Deencapsulation.setField(job, "sessionVariables", Map.of(SessionVariable.SQL_MODE, "32"));
+
+        String logs = captureLogsWithTraces(job::analyze, BulkLoadJob.class);
+        Assertions.assertTrue(logs.contains("origin_stmt={LOAD LABEL l "), logs);
+        Assertions.assertTrue(logs.contains("\"aws.s3.sse.customer_key\" = ***"), logs);
+        Assertions.assertFalse(logs.contains(KEY.substring(0, 8)) || logs.contains("Unexpected input"), logs);
     }
 }

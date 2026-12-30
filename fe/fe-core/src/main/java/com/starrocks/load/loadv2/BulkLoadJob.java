@@ -46,6 +46,7 @@ import com.starrocks.common.MetaNotFoundException;
 import com.starrocks.common.StarRocksException;
 import com.starrocks.common.util.LogBuilder;
 import com.starrocks.common.util.LogKey;
+import com.starrocks.common.util.SqlCredentialRedactor;
 import com.starrocks.common.util.concurrent.lock.LockType;
 import com.starrocks.common.util.concurrent.lock.Locker;
 import com.starrocks.load.BrokerFileGroup;
@@ -370,11 +371,12 @@ public abstract class BulkLoadJob extends LoadJob {
             }
             checkAndSetDataSourceInfo(db, stmt.getDataDescriptions());
         } catch (Exception e) {
+            Throwable logged = SqlCredentialRedactor.redactException(originStmt.originStmt, e);
             LOG.info(new LogBuilder(LogKey.LOAD_JOB, id)
-                    .add("origin_stmt", originStmt)
+                    .add("origin_stmt", SqlCredentialRedactor.redact(originStmt.originStmt))
                     .add("msg", "The failure happens in analyze, the load job will be cancelled with error:"
-                            + e.getMessage())
-                    .build(), e);
+                            + logged.getMessage())
+                    .build(), logged);
             cancelJobWithoutCheck(new FailMsg(FailMsg.CancelType.LOAD_RUN_FAIL, e.getMessage()), false, true);
         }
     }

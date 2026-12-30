@@ -76,7 +76,10 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import static com.starrocks.qe.StatementCredentialMaskingTest.KEY;
+import static com.starrocks.qe.StatementCredentialMaskingTest.captureLogsWithTraces;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -1284,4 +1287,22 @@ public class ArrowFlightSqlServiceImplTest {
         }
     }
 
+    @Test
+    public void testFailedSchemaAnalysisIsLoggedMasked() throws Throwable {
+        // The analyzer error quotes the name of the missing column.
+        String query = "SELECT `" + KEY + "` FROM (SELECT 'aws.s3.sse.customer_key' = '" + KEY + "') t";
+        FlightSql.ActionCreatePreparedStatementRequest request = mock(FlightSql.ActionCreatePreparedStatementRequest.class);
+        when(request.getQuery()).thenReturn(query);
+        ArrowFlightSqlConnectContext realContext = new ArrowFlightSqlConnectContext("token123");
+        when(sessionManager.validateAndGetConnectContext("token123")).thenReturn(realContext);
+
+        CapturingResultListener listener = new CapturingResultListener();
+        String logs = captureLogsWithTraces(() -> {
+            service.createPreparedStatement(request, mockCallContext, listener);
+            awaitPreparedStatementResult(listener);
+        }, ArrowFlightSqlServiceImpl.class);
+        assertTrue(logs.contains("falling back to placeholder schema. query=SELECT `"), logs);
+        assertTrue(logs.contains("'aws.s3.sse.customer_key' = ***"), logs);
+        assertFalse(logs.contains("cannot be resolved"), logs);
+    }
 }

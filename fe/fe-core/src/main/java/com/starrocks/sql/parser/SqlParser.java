@@ -114,12 +114,14 @@ public class SqlParser {
         } catch (ParsingException e) {
             // In Trino parser AstBuilder, it could throw ParsingException for unexpected exception,
             // use StarRocks parser to parse now.
-            LOG.warn("Trino parse sql [{}] error, cause by {}", SqlCredentialRedactor.redact(sql), e);
+            LOG.warn("Trino parse sql [{}] error, cause by {}", SqlCredentialRedactor.redact(sql),
+                    SqlCredentialRedactor.redactException(sql, e));
             return rollbackStarRocksDialect(sql, sessionVariable, e);
         } catch (io.trino.sql.parser.ParsingException e) {
             // This sql does not use Trino syntax，use StarRocks parser to parse now.
             if (sql.toLowerCase().contains("select")) {
-                LOG.warn("Trino parse sql [{}] error, cause by {}", SqlCredentialRedactor.redact(sql), e);
+                LOG.warn("Trino parse sql [{}] error, cause by {}", SqlCredentialRedactor.redact(sql),
+                        SqlCredentialRedactor.redactException(sql, e));
             }
             return rollbackStarRocksDialect(sql, sessionVariable, e);
         } catch (TrinoParserUnsupportedException e) {
@@ -129,7 +131,8 @@ public class SqlParser {
         } catch (UnsupportedException e) {
             // For unsupported statement, it can not be parsed by trino or StarRocks parser, both parser
             // can not support it now, we just throw the exception here to give user more information
-            LOG.warn("Sql [{}] are not supported by trino parser, cause by {}", SqlCredentialRedactor.redact(sql), e);
+            LOG.warn("Sql [{}] are not supported by trino parser, cause by {}", SqlCredentialRedactor.redact(sql),
+                    SqlCredentialRedactor.redactException(sql, e));
             throw e;
         }
         if (statements.isEmpty() || statements.stream().anyMatch(Objects::isNull)) {
@@ -155,7 +158,7 @@ public class SqlParser {
             return parseWithStarRocksDialect(sql, sessionVariable);
         } catch (Exception starRocksException) {
             LOG.warn("StarRocks parse sql [{}] error, cause by {}", SqlCredentialRedactor.redact(sql),
-                    starRocksException);
+                    SqlCredentialRedactor.redactException(sql, starRocksException));
             if (trinoException instanceof UnsupportedException) {
                 throw unsupportedException(String.format("Trino parser parse sql error: [%s], " +
                         "and StarRocks parser also can not parse: [%s]", trinoException, starRocksException));

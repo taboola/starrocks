@@ -18,6 +18,7 @@ import com.google.common.collect.Maps;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.starrocks.common.util.DateUtils;
+import com.starrocks.common.util.SqlCredentialRedactor;
 import com.starrocks.qe.ConnectContext;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.sql.Explain;
@@ -47,7 +48,7 @@ public class QueryHistory {
     }
 
     QueryHistory(ConnectContext ctx, ExecPlan plan) {
-        originSQL = ctx.getExecutor().getOriginStmtInString();
+        originSQL = SqlCredentialRedactor.redact(ctx.getExecutor().getOriginStmtInString());
         statement = ctx.getExecutor().getParsedStmt();
         datetime = LocalDateTime.now();
         queryMs = System.currentTimeMillis() - ctx.getStartTime();

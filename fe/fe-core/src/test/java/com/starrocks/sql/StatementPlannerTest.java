@@ -55,8 +55,10 @@ import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -639,7 +641,7 @@ class StatementPlannerTest extends PlanTestBase {
     }
 
     @Test
-    public void testOutOfMemoryWarningHasNoStatement() throws Throwable {
+    public void testOutOfMemoryWarningHasQueryIdAndNoStatement() throws Throwable {
         StatementBase statement = SqlParser.parse(FILES_QUERY, connectContext.getSessionVariable()).get(0);
         OutOfMemoryError failure = new OutOfMemoryError("mock");
         new MockUp<Analyzer>() {
@@ -648,9 +650,17 @@ class StatementPlannerTest extends PlanTestBase {
                 throw failure;
             }
         };
-        List<String> messages = captureLogs(() -> assertSame(failure,
-                        assertThrows(OutOfMemoryError.class, () -> StatementPlanner.plan(statement, connectContext))),
-                StatementPlanner.class);
-        assertEquals(List.of("planner out of memory"), messages);
+        UUID previous = connectContext.getQueryId();
+        try {
+            for (UUID queryId : Arrays.asList(UUID.randomUUID(), null)) {
+                connectContext.setQueryId(queryId);
+                List<String> messages = captureLogs(() -> assertSame(failure,
+                                assertThrows(OutOfMemoryError.class, () -> StatementPlanner.plan(statement, connectContext))),
+                        StatementPlanner.class);
+                assertEquals(List.of("planner out of memory, query id: " + queryId), messages);
+            }
+        } finally {
+            connectContext.setQueryId(previous);
+        }
     }
 }

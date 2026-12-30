@@ -21,6 +21,7 @@ import com.starrocks.catalog.UserIdentity;
 import com.starrocks.cluster.ClusterNamespace;
 import com.starrocks.common.io.Writable;
 import com.starrocks.common.util.PropertyAnalyzer;
+import com.starrocks.common.util.SqlCredentialRedactor;
 import com.starrocks.persist.gson.GsonPostProcessable;
 import com.starrocks.scheduler.persist.TaskSchedule;
 import com.starrocks.server.GlobalStateMgr;
@@ -288,8 +289,8 @@ public class Task implements Writable, GsonPostProcessable {
                 ", schedule=" + schedule +
                 ", createTime=" + createTime +
                 ", dbName='" + dbName + '\'' +
-                ", definition='" + definition + '\'' +
-                ", postRun='" + postRun + '\'' +
+                ", definition='" + SqlCredentialRedactor.redact(definition) + '\'' +
+                ", postRun='" + SqlCredentialRedactor.redact(postRun) + '\'' +
                 ", properties=" + properties +
                 ", expireTime=" + expireTime +
                 ", source=" + source +

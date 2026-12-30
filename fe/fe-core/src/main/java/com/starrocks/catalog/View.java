@@ -112,8 +112,8 @@ public class View extends Table {
         try {
             node = com.starrocks.sql.parser.SqlParser.parse(inlineViewDef, sqlMode).get(0);
         } catch (Exception e) {
-            LOG.warn("stmt is {}", inlineViewDef);
-            LOG.warn("exception because: ", e);
+            LOG.warn("stmt is {}", SqlCredentialRedactor.redact(inlineViewDef));
+            LOG.warn("exception because: ", SqlCredentialRedactor.redactException(inlineViewDef, e));
             throw new StarRocksPlannerException(
                     String.format("Failed to parse view-definition statement of view: %s", name),
                     ErrorType.INTERNAL_ERROR);
@@ -185,11 +185,14 @@ public class View extends Table {
         try {
             node = com.starrocks.sql.parser.SqlParser.parse(inlineViewDef, sqlMode).get(0);
         } catch (Exception e) {
-            LOG.warn("view-definition: {}. got exception: {}", inlineViewDef, e.getMessage(), e);
+            Throwable logged = SqlCredentialRedactor.redactException(inlineViewDef, e);
+            LOG.warn("view-definition: {}. got exception: {}", SqlCredentialRedactor.redact(inlineViewDef),
+                    logged.getMessage(), logged);
             // Do not pass e as the exception cause because it might reveal the existence
             // of tables that the user triggering this load may not have privileges on.
             throw new StarRocksException(
-                    String.format("Failed to parse view: %s. Its definition is:%n%s ", name, inlineViewDef));
+                    String.format("Failed to parse view: %s. Its definition is:%n%s ", name,
+                            SqlCredentialRedactor.redact(inlineViewDef)));
         }
         // Make sure the view definition parses to a query statement.
         if (!(node instanceof QueryStatement)) {

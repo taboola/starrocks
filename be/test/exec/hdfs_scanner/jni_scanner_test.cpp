@@ -412,6 +412,20 @@ TEST_F(JniScannerTest, test_create_odps_jni_scanner) {
     check_jni_scanner_params(scanner->_jni_scanner_params, expected);
 }
 
+TEST_F(JniScannerTest, test_init_params_message_omits_keys) {
+    JniScanner scanner("factory", {{"fs_options_props", "cloud-properties-value"},
+                                   {"serialized_table", "serialized-table-value"},
+                                   {"time_zone", "UTC"}});
+
+    std::string message = scanner._init_params_message();
+
+    for (const char* hidden :
+         {"fs_options_props", "cloud-properties-value", "serialized_table", "serialized-table-value"}) {
+        EXPECT_EQ(std::string::npos, message.find(hidden)) << hidden;
+    }
+    EXPECT_NE(std::string::npos, message.find("time_zone->UTC"));
+}
+
 // Test that scanner can be safely closed even when JNI initialization fails
 TEST_F(JniScannerTest, test_close_without_jni_init) {
     // Create a simple JniScanner without initializing JNI

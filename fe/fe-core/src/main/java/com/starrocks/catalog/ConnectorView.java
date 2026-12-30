@@ -14,6 +14,7 @@
 
 package com.starrocks.catalog;
 
+import com.starrocks.common.util.SqlCredentialRedactor;
 import com.starrocks.qe.ConnectContext;
 import com.starrocks.qe.SessionVariable;
 import com.starrocks.sql.analyzer.AnalyzerUtils;
@@ -66,8 +67,8 @@ public abstract class ConnectorView extends Table {
         try {
             node = com.starrocks.sql.parser.SqlParser.parse(inlineViewDef, sessionVariable).get(0);
         } catch (Exception e) {
-            LOG.warn("stmt is {}", inlineViewDef);
-            LOG.warn("exception because: ", e);
+            LOG.warn("stmt is {}", SqlCredentialRedactor.redact(inlineViewDef));
+            LOG.warn("exception because: ", SqlCredentialRedactor.redactException(inlineViewDef, e));
             node = rollback(sessionVariable);
             if (node == null) {
                 throw new StarRocksPlannerException(

@@ -28,6 +28,7 @@ import com.starrocks.common.Config;
 import com.starrocks.common.FeConstants;
 import com.starrocks.common.Pair;
 import com.starrocks.common.Version;
+import com.starrocks.common.util.SqlCredentialRedactor;
 import com.starrocks.persist.gson.GsonUtils;
 import com.starrocks.qe.ConnectContext;
 import com.starrocks.sql.analyzer.AstToStringBuilder;
@@ -94,7 +95,7 @@ public class QueryDumpSerializer implements JsonSerializer<QueryDumpInfo> {
             }
         }
         // statement
-        dumpJson.addProperty("statement", dumpInfo.getOriginStmt());
+        dumpJson.addProperty("statement", SqlCredentialRedactor.redact(dumpInfo.getOriginStmt()));
         // resource
         if (!dumpInfo.getResourceSet().isEmpty()) {
             JsonObject resourceMetaData = new JsonObject();
@@ -152,7 +153,7 @@ public class QueryDumpSerializer implements JsonSerializer<QueryDumpInfo> {
             JsonObject viewMetaData = new JsonObject();
             for (Pair<String, View> entry : dumpInfo.getViewMap().values()) {
                 String viewName = entry.first + "." + entry.second.getName();
-                viewMetaData.addProperty(viewName, entry.second.getInlineViewDef());
+                viewMetaData.addProperty(viewName, SqlCredentialRedactor.redact(entry.second.getInlineViewDef()));
             }
             dumpJson.add("view_meta", viewMetaData);
         }
@@ -179,7 +180,7 @@ public class QueryDumpSerializer implements JsonSerializer<QueryDumpInfo> {
         Map<String, String> dict = collector.getDesensitizedDict();
         String sql = DesensitizedSQLBuilder.desensitizeSQL(dumpInfo.getStatement(), dict);
         // statement
-        dumpJson.addProperty("statement", sql);
+        dumpJson.addProperty("statement", SqlCredentialRedactor.redact(sql));
         // resource
         if (!dumpInfo.getResourceSet().isEmpty()) {
             JsonObject resourceMetaData = new JsonObject();

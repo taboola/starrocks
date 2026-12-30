@@ -14,11 +14,69 @@
 
 package com.starrocks.common.util;
 
+import com.starrocks.qe.SessionVariable;
+import com.starrocks.sql.parser.CaseInsensitiveStream;
+import com.starrocks.sql.parser.SqlParser;
+import com.starrocks.sql.parser.StarRocksLexer;
+import org.antlr.v4.runtime.CharStreams;
+import org.antlr.v4.runtime.Token;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+
 public class SqlCredentialRedactorTest {
+    private static final String SECRET = "Zq7Xw9Kv3Jm5Ry1D";
+    private static final String OTHER_SECRET = "Hy2Nf6Tb4Gd8Lc0S";
+
+    // Every statement form that carries a secret.
+    private static final List<String> STATEMENTS_WITH_SECRET = Stream.of(
+            "ALTER CATALOG c SET (\"aws.s3.secret_key\" = \"%1$s\")",
+            "CREATE EXTERNAL CATALOG c PROPERTIES (\"type\" = \"hive\", \"aws.s3.access_key\" = \"%1$s\", "
+                    + "\"aws.s3.secret_key\" = \"%2$s\")",
+            "SELECT * FROM FILES(\"path\" = \"s3://bucket/a.parquet\", \"format\" = \"parquet\", "
+                    + "\"aws.s3.sse.customer_key\" = '%1$s')",
+            "INSERT INTO FILES(\"path\" = \"s3://bucket/out/\", \"format\" = \"parquet\", "
+                    + "\"aws.s3.secret_key\" = \"%1$s\") SELECT * FROM t",
+            "LOAD LABEL db.label1 (DATA INFILE(\"hdfs://host:9000/f\") INTO TABLE t) "
+                    + "WITH BROKER (\"username\" = \"u\", \"password\" = \"%1$s\")",
+            "CREATE ROUTINE LOAD db.job ON t PROPERTIES (\"format\" = \"json\") "
+                    + "FROM KAFKA (\"kafka_topic\" = \"topic\", \"property.sasl.password\" = \"%1$s\")",
+            "CREATE STORAGE VOLUME v TYPE = S3 LOCATIONS = (\"s3://bucket/p\") "
+                    + "PROPERTIES (\"aws.s3.secret_key\" = \"%1$s\")",
+            "CREATE USER u IDENTIFIED BY '%1$s'",
+            "CREATE USER u IDENTIFIED BY PASSWORD '*%1$s'",
+            "CREATE USER u IDENTIFIED WITH mysql_native_password BY \"%1$s\"",
+            "CREATE USER u IDENTIFIED WITH 'mysql_native_password' AS '*%1$s'",
+            "ALTER USER 'u'@'%%' IDENTIFIED BY '%1$s'",
+            "ALTER USER u IDENTIFIED BY PASSWORD '*%1$s'",
+            "ALTER USER u IDENTIFIED WITH mysql_native_password BY '%1$s'",
+            "ALTER USER u IDENTIFIED WITH mysql_native_password AS '*%1$s'",
+            "SET PASSWORD = '%1$s'",
+            "SET PASSWORD = PASSWORD('%1$s')",
+            "SET PASSWORD FOR 'test'@'%%' = '%1$s'",
+            "SET PASSWORD FOR 'test'@'%%' = PASSWORD('%1$s')",
+            "SET query_timeout = 5, PASSWORD = PASSWORD('%1$s')",
+            "SET PASSWORD = '%1$s', PASSWORD FOR u = '%2$s'")
+            .map(statement -> String.format(statement, SECRET, OTHER_SECRET))
+            .collect(Collectors.toList());
+
+    // What the parser skips between two tokens.
+    private static final List<String> FILLERS =
+            List.of("/* c */", "/* a, 'b' = \"c\" */", "/*+ h */", "-- c\n", "\n", "\t");
 
     @Test
     public void testRedactAwsCredentials() {
@@ -478,6 +536,278 @@ public class SqlCredentialRedactorTest {
             String longSql = "ALTER  TABLE t1 SET PROPERTIES('key'= " + longString + ")";
             String redacted = SqlCredentialRedactor.redact(longSql);
             Assertions.assertEquals(longSql, redacted);
+        }
+    }
+
+    private static boolean showsSecret(String text) {
+        return Stream.of(SECRET, OTHER_SECRET).anyMatch(secret -> IntStream.range(0, secret.length() - 3)
+                .anyMatch(i -> text.contains(secret.substring(i, i + 4))));
+    }
+
+    private static List<Token> tokens(String sql) {
+        return new StarRocksLexer(new CaseInsensitiveStream(CharStreams.fromString(sql))).getAllTokens().stream()
+                .filter(token -> token.getChannel() == Token.DEFAULT_CHANNEL)
+                .collect(Collectors.toList());
+    }
+
+    @Test
+    public void testSecretIsMaskedWithAnyFillerBetweenAnyTwoTokens() {
+        SessionVariable sessionVariable = new SessionVariable();
+        List<String> failures = new ArrayList<>();
+        int cases = 0;
+        for (String sql : STATEMENTS_WITH_SECRET) {
+            List<Token> tokens = tokens(sql);
+            for (int i = 1; i < tokens.size(); i++) {
+                for (String filler : FILLERS) {
+                    String filled = sql.substring(0, tokens.get(i - 1).getStopIndex() + 1) + filler
+                            + sql.substring(tokens.get(i).getStartIndex());
+                    Assertions.assertDoesNotThrow(() -> SqlParser.parse(filled, sessionVariable), filled);
+                    String redacted = SqlCredentialRedactor.redact(filled);
+                    if (showsSecret(redacted)) {
+                        failures.add("secret visible: " + redacted);
+                    } else if (!redacted.equals(SqlCredentialRedactor.redact(redacted))) {
+                        failures.add("not stable: " + redacted);
+                    }
+                    cases++;
+                }
+            }
+        }
+        Assertions.assertTrue(failures.isEmpty(), failures.size() + " of " + cases + " cases failed: "
+                + failures.stream().limit(20).collect(Collectors.joining(" || ")));
+        Assertions.assertEquals(1338, cases);
+    }
+
+    // Masking the result again changes nothing.
+    private static void assertRedacted(String expected, String sql) {
+        Assertions.assertEquals(expected, SqlCredentialRedactor.redact(sql));
+        Assertions.assertEquals(expected, SqlCredentialRedactor.redact(expected));
+    }
+
+    @Test
+    public void testDoubledQuotesInValue() {
+        assertRedacted("ALTER CATALOG c SET (\"password\" = ***)",
+                "ALTER CATALOG c SET (\"password\" = \"ab\"\"rest\")");
+        assertRedacted("CREATE USER u IDENTIFIED BY '***'", "CREATE USER u IDENTIFIED BY 'ab''rest'");
+        assertRedacted("SET PASSWORD = \"***\"", "SET PASSWORD = \"ab\"\"rest\"");
+        // Inside a string literal
+        assertRedacted("PREPARE s FROM 'SELECT * FROM FILES(\"password\" = ***)'",
+                "PREPARE s FROM 'SELECT * FROM FILES(\"password\" = \"ab\"\"rest\")'");
+        assertRedacted("PREPARE s FROM \"SELECT * FROM FILES('password' = ***)\"",
+                "PREPARE s FROM \"SELECT * FROM FILES('password' = 'ab''rest')\"");
+    }
+
+    // A quoted value is taken as a whole.
+    @Test
+    public void testCommaInValueInsideStringLiteral() {
+        assertRedacted("PREPARE s FROM 'SELECT * FROM FILES(\"password\" = ***)'",
+                "PREPARE s FROM 'SELECT * FROM FILES(\"password\" = \"ab,rest\")'");
+        assertRedacted("PREPARE s FROM \"SELECT * FROM FILES('password' = ***)\"",
+                "PREPARE s FROM \"SELECT * FROM FILES('password' = 'ab,rest')\"");
+    }
+
+    // The lexer reports errors to stderr with the text that it could not read.
+    @Test
+    public void testLexerPrintsNothing() {
+        PrintStream err = System.err;
+        ByteArrayOutputStream printed = new ByteArrayOutputStream();
+        System.setErr(new PrintStream(printed, true));
+        try {
+            SqlCredentialRedactor.redact("SET PASSWORD = '" + SECRET);
+        } finally {
+            System.setErr(err);
+        }
+        assertEquals("", printed.toString());
+    }
+
+    @Test
+    public void testNameWithBackslashOrSpaces() {
+        // The parser drops the backslash and trims the name.
+        assertRedacted("ALTER CATALOG c SET (\"aws.s3.sse.\\customer_key\" = ***)",
+                "ALTER CATALOG c SET (\"aws.s3.sse.\\customer_key\" = \"" + SECRET + "\")");
+        assertRedacted("ALTER CATALOG c SET (\"p\\assword\" = ***)",
+                "ALTER CATALOG c SET (\"p\\assword\"=\"" + SECRET + "\")");
+        assertRedacted("ALTER CATALOG c SET (\"AWS.S3.SSE.\\CUSTOMER_KEY\" = ***)",
+                "ALTER CATALOG c SET (\"AWS.S3.SSE.\\CUSTOMER_KEY\" = \"" + SECRET + "\")");
+        assertRedacted("ALTER CATALOG c SET (\" AWS.S3.SECRET_KEY \" = ***)",
+                "ALTER CATALOG c SET (\" AWS.S3.SECRET_KEY \" = \"" + SECRET + "\")");
+    }
+
+    @Test
+    public void testEmojiBeforeSecret() {
+        assertRedacted("SELECT '😀😀' FROM FILES(\"aws.s3.secret_key\" = ***, \"x\" = '😀', \"password\" = ***)",
+                "SELECT '😀😀' FROM FILES(\"aws.s3.secret_key\" = \"" + SECRET + "\", \"x\" = '😀', "
+                        + "\"password\" = '" + OTHER_SECRET + "')");
+        assertRedacted("SET @a = '😀', PASSWORD = '***'", "SET @a = '😀', PASSWORD = '😀" + SECRET + "'");
+        assertRedacted("CREATE USER '😀' IDENTIFIED BY /*😀*/ '***'",
+                "CREATE USER '😀' IDENTIFIED BY /*😀*/ '😀" + SECRET + "'");
+    }
+
+    @Test
+    public void testPasswordAsLaterItemOfSet() {
+        assertRedacted("SET query_timeout = 5, PASSWORD = PASSWORD('***')",
+                "SET query_timeout = 5, PASSWORD = PASSWORD('" + SECRET + "')");
+        assertRedacted("SET query_timeout = 5, PASSWORD FOR 'u'@'%' = '***'",
+                "SET query_timeout = 5, PASSWORD FOR 'u'@'%' = '" + SECRET + "'");
+        // Only the password item
+        assertRedacted("SET PASSWORD = '***', @a = 'plain'", "SET PASSWORD = '" + SECRET + "', @a = 'plain'");
+        // Not the password of a SET statement
+        assertRedacted("SET PASSWORD = '***'; SELECT a = 'plain' FROM t",
+                "SET PASSWORD = '" + SECRET + "'; SELECT a = 'plain' FROM t");
+        assertRedacted("SET @a = password = 'plain'", "SET @a = password = 'plain'");
+        assertRedacted("SET @a = 1; SELECT a, password = 'plain' FROM t",
+                "SET @a = 1; SELECT a, password = 'plain' FROM t");
+    }
+
+    @Test
+    public void testLdapPluginUnchanged() {
+        String unquoted = "CREATE USER u IDENTIFIED WITH AUTHENTICATION_LDAP_SIMPLE AS /* c */ 'uid=test,dc=io'";
+        assertRedacted(unquoted, unquoted);
+    }
+
+    @Test
+    public void testUserNameInQuotesUnchanged() {
+        assertRedacted("SET PASSWORD FOR 'test'@'%' /* = */ = '***'",
+                "SET PASSWORD FOR 'test'@'%' /* = */ = '" + SECRET + "'");
+        assertRedacted("SET PASSWORD FOR \"test\"@\"%\" = PASSWORD(\"***\")",
+                "SET PASSWORD FOR \"test\"@\"%\" = PASSWORD(\"" + SECRET + "\")");
+    }
+
+    @Test
+    public void testMissingQuoteInAnotherProperty() {
+        assertRedacted("ALTER CATALOG c SET (\"a\" = \"b, \"aws.s3.sse.customer_key\" = ***)",
+                "ALTER CATALOG c SET (\"a\" = \"b, \"aws.s3.sse.customer_key\" = \"" + SECRET + "\")");
+    }
+
+    @Test
+    public void testCommentInSqlInsideStringLiteral() {
+        assertRedacted("PREPARE s FROM 'SELECT * FROM FILES(\"aws.s3.secret_key\" = ***)'",
+                "PREPARE s FROM 'SELECT * FROM FILES(\"aws.s3.secret_key\" /* c */ = \"" + SECRET + "\")'");
+        assertRedacted("PREPARE s FROM 'SELECT * FROM FILES(\"password\" = ***)'",
+                "PREPARE s FROM 'SELECT * FROM FILES(\"password\"　=　-- c\n\"" + SECRET + "\")'");
+        assertRedacted("PREPARE s FROM 'SELECT * FROM FILES(\" pwd \" = ***)'",
+                "PREPARE s FROM 'SELECT * FROM FILES(\" pwd \" = \"" + SECRET + "\")'");
+        // Escaped quotes of the outer literal, also of two literals around each other
+        assertRedacted("PREPARE s FROM \"SELECT * FROM FILES(\\\"aws.s3.sse.customer_key\\\" = ***)\"",
+                "PREPARE s FROM \"SELECT * FROM FILES(\\\"aws.s3.sse.customer_key\\\" = \\\"" + SECRET + "\\\")\"");
+        assertRedacted("PREPARE s FROM 'SELECT * FROM FILES(\\'aws.s3.sse.customer_key\\' = ***)'",
+                "PREPARE s FROM 'SELECT * FROM FILES(\\'aws.s3.sse.customer_key\\' = \\'" + SECRET + "\\')'");
+        assertRedacted("SELECT '(\\\\\\\"password\\\\\\\" = ***)'",
+                "SELECT '(\\\\\\\"password\\\\\\\" = \\\\\\\"" + SECRET + "\\\\\\\")'");
+    }
+
+    @Test
+    public void testValueCutInTheMiddle() {
+        assertRedacted("ALTER CATALOG c SET (\"aws.s3.secret_key\" = ***",
+                "ALTER CATALOG c SET (\"aws.s3.secret_key\" = \"" + SECRET);
+        assertRedacted("ALTER CATALOG c SET (\"aws.s3.secret_key\" = ***",
+                "ALTER CATALOG c SET (\"aws.s3.secret_key\" /* c */ = \"" + SECRET);
+    }
+
+    @Test
+    public void testCommentLikeTextInStringsUnchanged() {
+        assertRedacted("SELECT * FROM FILES(\"path\" = \"s3://a/--b/*c*/\", \"aws.s3.secret_key\" = ***)",
+                "SELECT * FROM FILES(\"path\" = \"s3://a/--b/*c*/\", \"aws.s3.secret_key\" = \"" + SECRET + "\")");
+    }
+
+    @Test
+    public void testSeveralStatements() {
+        assertRedacted("SELECT 1; SET PASSWORD = '***'; CREATE USER u IDENTIFIED BY /* c */ '***'; "
+                        + "SET @x = 1, PASSWORD = /* c */ '***'",
+                "SELECT 1; SET PASSWORD = '" + SECRET + "'; CREATE USER u IDENTIFIED BY /* c */ '" + OTHER_SECRET
+                        + "'; SET @x = 1, PASSWORD = /* c */ '" + SECRET + "'");
+    }
+
+    // The parser stops at an unclosed comment. Reading the tokens behind it would take quadratic time.
+    @Test
+    @Timeout(10)
+    public void testUnclosedComments() {
+        // "/" and "*" apart are no comment.
+        assertRedacted("SELECT 1 / * 2; SET PASSWORD = /* c */ '***'",
+                "SELECT 1 / * 2; SET PASSWORD = /* c */ '" + SECRET + "'");
+        String sql = "SELECT 'password' " + "/* x ".repeat(100_000);
+        assertRedacted(sql, sql);
+        assertRedacted("SET PASSWORD = /* c */ '***' /* open", "SET PASSWORD = /* c */ '" + SECRET + "' /* open");
+    }
+
+    @Test
+    public void testOrdinaryStatementsUnchanged() {
+        for (String sql : List.of(
+                "SELECT * FROM t WHERE password = 'x'",
+                "SELECT a, password = 'x' FROM t",
+                "SELECT 'password', 'x' FROM t",
+                "SELECT * FROM t WHERE name = 'password' AND v = 'x'",
+                "SELECT * FROM t WHERE \"password\" IN ('x', 'y')",
+                "INSERT INTO t VALUES ('password', 'identified', 'x')",
+                "SHOW VARIABLES LIKE 'password'",
+                "SET @password = 'x'",
+                "SELECT password 'x' FROM t",
+                "SET password_history = 'x'",
+                "SELECT identified, 'x' FROM t GROUP BY identified",
+                "GRANT SELECT ON TABLE password TO USER 'x'@'%'",
+                "SELECT * FROM t -- password = 'x'",
+                "CREATE TABLE password (pwd VARCHAR(10) DEFAULT 'x')",
+                "SELECT 'identified by', \"x\" FROM t")) {
+            assertRedacted(sql, sql);
+        }
+        // Statements that the patterns already masked keep the same result.
+        assertRedacted("SELECT * FROM t WHERE 'password' = *** AND id = 1",
+                "SELECT * FROM t WHERE 'password' = \"x\" AND id = 1");
+        assertRedacted("SELECT * FROM t WHERE \"pwd\" = *** -- note", "SELECT * FROM t WHERE \"pwd\" = \"x\" -- note");
+        assertRedacted("UPDATE t SET password = '***' WHERE id = 1", "UPDATE t SET password = 'x' WHERE id = 1");
+    }
+
+    @Test
+    public void testEscapesAtTheEndsOfAName() {
+        for (String name : new String[] {"\\taws.s3.sse.customer_key", "aws.s3.sse.customer_key\\n",
+                "\\0aws.s3.sse.customer_key\\Z"}) {
+            assertRedacted("SELECT * FROM FILES ('" + name + "' = ***)",
+                    "SELECT * FROM FILES ('" + name + "' = '" + SECRET + "')");
+        }
+    }
+
+    @Test
+    public void testExceptionOfMaskedStatementHasNoMessage() {
+        IllegalStateException error = new IllegalStateException("error " + SECRET,
+                new IllegalArgumentException("cause " + SECRET));
+        assertSame(error, SqlCredentialRedactor.redactException("SELECT 1", error));
+        assertSame(error, SqlCredentialRedactor.redactException(null, error));
+
+        Throwable masked = SqlCredentialRedactor.redactException("SET PASSWORD = '" + SECRET + "'", error);
+        assertEquals(IllegalStateException.class.getName(), masked.getMessage());
+        assertArrayEquals(error.getStackTrace(), masked.getStackTrace());
+        assertEquals(IllegalArgumentException.class.getName(), masked.getCause().getMessage());
+        assertArrayEquals(error.getCause().getStackTrace(), masked.getCause().getStackTrace());
+        assertNull(masked.getCause().getCause());
+    }
+
+    private static List<String> maskedMessages(Throwable error) {
+        List<String> messages = new ArrayList<>();
+        for (Throwable copy = SqlCredentialRedactor.redactException("SET PASSWORD = '" + SECRET + "'", error);
+                copy != null; copy = copy.getCause()) {
+            messages.add(copy.getMessage());
+        }
+        return messages;
+    }
+
+    @Test
+    public void testExceptionCopyKeepsAtMostSixteenCauses() {
+        IllegalStateException circle = new IllegalStateException(SECRET);
+        circle.initCause(new IllegalArgumentException(SECRET, circle));
+        Throwable sixteenCauses = new RuntimeException(SECRET);
+        for (int i = 0; i < 16; i++) {
+            sixteenCauses = new RuntimeException(SECRET, sixteenCauses);
+        }
+        assertEquals(Collections.nCopies(17, RuntimeException.class.getName()), maskedMessages(sixteenCauses));
+
+        Throwable longChain = sixteenCauses;
+        for (int i = 0; i < 100_000; i++) {
+            longChain = new RuntimeException(SECRET, longChain);
+        }
+        for (Throwable error : new Throwable[] {circle, longChain}) {
+            List<String> messages = maskedMessages(error);
+            assertEquals(18, messages.size(), messages.toString());
+            assertEquals("further causes omitted", messages.get(17));
+            Assertions.assertFalse(messages.stream().anyMatch(SqlCredentialRedactorTest::showsSecret), messages.toString());
         }
     }
 }

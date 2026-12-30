@@ -954,6 +954,25 @@ TEST_F(FsSseCTest, read_streams_send_customer_key) {
     }
 }
 
+TEST_F(FsSseCTest, read_streams_require_customer_key) {
+    for (const auto& properties : std::vector<std::map<std::string, std::string>>{
+                 {{AWS_S3_SSE_TYPE, "sse-c"}}, {{AWS_S3_SSE_TYPE, "sse-c"}, {AWS_S3_SSE_KEY, ""}}}) {
+        auto config = make_config(properties);
+        FSOptions options(&config);
+        auto fs = new_fs_s3(options);
+        FileInfo file_info;
+        file_info.path = "s3://bucket/object";
+
+        for (const Status& status :
+             {fs->new_random_access_file("s3://bucket/object").status(), fs->new_random_access_file(file_info).status(),
+              fs->new_sequential_file("s3://bucket/object").status()}) {
+            EXPECT_TRUE(status.is_invalid_argument()) << status;
+            EXPECT_NE(std::string::npos, status.to_string().find(AWS_S3_SSE_TYPE)) << status;
+            EXPECT_NE(std::string::npos, status.to_string().find(AWS_S3_SSE_KEY)) << status;
+        }
+    }
+}
+
 TEST_F(FsSseCTest, no_customer_key_without_sse_c) {
     auto config = make_config({});
     FSOptions options(&config);

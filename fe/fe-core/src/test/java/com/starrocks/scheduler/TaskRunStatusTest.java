@@ -29,6 +29,16 @@ import java.util.Map;
 public class TaskRunStatusTest {
 
     @Test
+    public void testToStringIsMasked() {
+        TaskRunStatus status = new TaskRunStatus();
+        status.setDefinition("INSERT INTO FILES(\"aws.s3.secret_key\" = \"Zq7Xw9Kv3Jm5Ry1D\") SELECT 1");
+        status.setPostRun("SET PASSWORD = 'Hy2Nf6Tb4Gd8Lc0S'");
+        String text = status.toString();
+        Assertions.assertTrue(text.contains("definition='INSERT INTO FILES(\"aws.s3.secret_key\" = ***) SELECT 1'"), text);
+        Assertions.assertTrue(text.contains("postRun='SET PASSWORD = '***''"), text);
+    }
+
+    @Test
     public void testGetWarehouseNameReturnsDefaultWhenPropertiesNull() {
         TaskRunStatus status = new TaskRunStatus();
         // properties is null by default

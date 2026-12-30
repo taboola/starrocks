@@ -29,6 +29,7 @@ import com.starrocks.server.WarehouseManager;
 import com.starrocks.thrift.TResourceLogicalSlot;
 import com.starrocks.thrift.TUniqueId;
 import com.starrocks.warehouse.Warehouse;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.parquet.Strings;
 
 import java.util.Map;
@@ -348,10 +349,10 @@ public class LogicalSlot {
             if (executor == null) {
                 return "";
             }
-            String originalStmt = executor.getOriginStmtInString();
-            // only substring when the length is greater than QUERY_TRIM_LENGTH
+            String originalStmt = executor.getRedactedOriginStmtInString();
+            // only trim and cut when the length is greater than QUERY_TRIM_LENGTH
             if (!Strings.isNullOrEmpty(originalStmt) && originalStmt.length() > QUERY_TRIM_LENGTH) {
-                originalStmt = originalStmt.trim().substring(0, QUERY_TRIM_LENGTH);
+                originalStmt = StringUtils.truncate(originalStmt.trim(), QUERY_TRIM_LENGTH);
             }
             return originalStmt;
         }
