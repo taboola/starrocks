@@ -86,6 +86,8 @@ public:
         return enable_path_style_access == rhs.enable_path_style_access && enable_ssl == rhs.enable_ssl &&
                aws_cloud_credential == rhs.aws_cloud_credential;
     }
+    // SSE-C is intentionally not stored here: it is applied per GetObject/HeadObject request from the
+    // cloud_properties bag (see fs_s3.cpp), so the customer key must never linger in this cached config.
     AWSCloudCredential aws_cloud_credential;
     bool enable_path_style_access = false;
     bool enable_ssl = true;

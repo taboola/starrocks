@@ -39,6 +39,16 @@ public class TaskTest {
     }
 
     @Test
+    public void testToStringIsMasked() {
+        Task task = new Task();
+        task.setDefinition("INSERT INTO FILES(\"aws.s3.secret_key\" = \"Zq7Xw9Kv3Jm5Ry1D\") SELECT 1");
+        task.setPostRun("SET PASSWORD = 'Hy2Nf6Tb4Gd8Lc0S'");
+        String text = task.toString();
+        Assertions.assertTrue(text.contains("definition='INSERT INTO FILES(\"aws.s3.secret_key\" = ***) SELECT 1'"), text);
+        Assertions.assertTrue(text.contains("postRun='SET PASSWORD = '***''"), text);
+    }
+
+    @Test
     public void testTaskRunState() {
         Assertions.assertFalse(Constants.TaskRunState.PENDING.isFinishState());
         Assertions.assertFalse(Constants.TaskRunState.RUNNING.isFinishState());

@@ -54,6 +54,7 @@ import com.starrocks.common.DdlException;
 import com.starrocks.common.ErrorCode;
 import com.starrocks.common.ErrorReport;
 import com.starrocks.common.Pair;
+import com.starrocks.common.util.SqlCredentialRedactor;
 import com.starrocks.common.util.SqlUtils;
 import com.starrocks.common.util.TimeUtils;
 import com.starrocks.common.util.UUIDUtil;
@@ -1494,7 +1495,8 @@ public class ConnectContext {
             if (delta > waitTimeout * 1000L) {
                 // Need kill this connection.
                 LOG.warn("kill wait timeout connection, remote: {}, wait timeout: {}, query id: {}, sql: {}",
-                        getMysqlChannel().getRemoteHostPortString(), waitTimeout, queryId, SqlUtils.sqlPrefix(sql));
+                        getMysqlChannel().getRemoteHostPortString(), waitTimeout, queryId,
+                        SqlUtils.sqlPrefix(SqlCredentialRedactor.redact(sql)));
 
                 killFlag = true;
                 killConnection = true;
@@ -1509,7 +1511,7 @@ public class ConnectContext {
                 LOG.warn("kill timeout {}, remote: {}, execute timeout: {}, exec timeout: {}, pending time:{}, " +
                                 "query id: {}, sql: {}",
                         getExecType().toLowerCase(), getMysqlChannel().getRemoteHostPortString(), timeoutSecond,
-                        execTimeout, pendingTime, queryId, SqlUtils.sqlPrefix(sql));
+                        execTimeout, pendingTime, queryId, SqlUtils.sqlPrefix(SqlCredentialRedactor.redact(sql)));
 
                 // Only kill
                 killFlag = true;
@@ -1831,7 +1833,8 @@ public class ConnectContext {
             // Info
             String stmt = "";
             if (executor != null) {
-                stmt = executor.getOriginStmtInString();
+                // Mask before cutting: a credential cut in the middle is not always recognised.
+                stmt = SqlCredentialRedactor.redact(executor.getOriginStmtInString());
                 // refers to https://mariadb.com/kb/en/show-processlist/
                 // `show full processlist` will output full SQL
                 // and `show processlist` will output at most 100 chars.

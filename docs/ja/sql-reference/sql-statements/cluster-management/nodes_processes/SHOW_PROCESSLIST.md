@@ -38,7 +38,7 @@ SHOW [FULL] PROCESSLIST
 | ConnectionStartTime | 接続が開始された時刻。                             |
 | Time                | 操作が現在の状態に入ってからの時間（秒単位）。 |
 | State               | 操作の状態。                                  |
-| Info                | 操作が実行しているコマンド。                 |
+| Info                | 操作が実行しているコマンド。パスワードと、認識される認証情報プロパティ（`aws.s3.secret_key` など）の値は、`FULL` を指定した場合でもマスクされます。 |
 | IsPending           | クエリがキューで保留中かどうか。有効な値: `true` および `false`。 |
 | Warehouse           | クエリが実行されるウェアハウスの名前。       |
 | CNGroup             | クエリが実行されるコンピュートノードグループの名前。   |

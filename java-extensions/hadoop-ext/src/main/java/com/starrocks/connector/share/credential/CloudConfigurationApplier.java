@@ -99,6 +99,14 @@ public class CloudConfigurationApplier {
                 CloudConfigurationConstants.AWS_S3_ENABLE_SSL, "true");
         conf.set(Constants.SECURE_CONNECTIONS, enableSSL);
 
+        // JNI scanners build their own Configuration, so validate here too. S3A derives the key MD5 itself.
+        if (AwsSseCUtil.isSseCEnabled(props)) {
+            AwsSseCUtil.validateAndGetKeyMd5(props);
+            conf.set(Constants.S3_ENCRYPTION_ALGORITHM, AwsSseCUtil.SSE_C_ALGORITHM_S3A);
+            conf.set(Constants.S3_ENCRYPTION_KEY,
+                    AwsSseCUtil.canonicalizeKey(props.get(CloudConfigurationConstants.AWS_S3_SSE_KEY)));
+        }
+
         // Apply credentials
         applyAwsCredentials(props, conf);
     }

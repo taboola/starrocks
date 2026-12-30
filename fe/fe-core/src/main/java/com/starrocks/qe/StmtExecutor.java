@@ -874,7 +874,7 @@ public class StmtExecutor {
             if (e.getType().equals(ErrorType.USER_ERROR)) {
                 throw e;
             } else {
-                LOG.warn("Planner error: {}", getRedactedOriginStmtInString(), e);
+                LOG.warn("Planner error: {}", getRedactedOriginStmtInString(), redactException(e));
                 throw e;
             }
         } catch (Exception e) {
@@ -887,10 +887,15 @@ public class StmtExecutor {
         return execPlan;
     }
 
+    private Throwable redactException(Throwable error) {
+        return SqlCredentialRedactor.redactException(getOriginStmtInString(), error);
+    }
+
     private void logOptimizerTraceOnGenerateExecPlanFailure(Throwable e) {
         String qid = DebugUtil.printId(context.getQueryId());
         String sql = originStmt == null ? "" : SqlCredentialRedactor.redact(originStmt.originStmt);
-        String err = e == null ? "" : (e.getClass().getSimpleName() + ": " + StringUtils.defaultString(e.getMessage()));
+        String err = e == null ? ""
+                : (e.getClass().getSimpleName() + ": " + StringUtils.defaultString(redactException(e).getMessage()));
 
         if (Config.enable_dump_optimizer_trace_on_error) {
             String trace = Tracers.printScopeTimer();
@@ -1005,7 +1010,7 @@ public class StmtExecutor {
                     execPlan = generateExecPlan();
                 } catch (Exception e) {
                     LOG.warn("Generate exec plan failed for explain stmt: {}",
-                            getRedactedOriginStmtInString(), e);
+                            getRedactedOriginStmtInString(), redactException(e));
                 }
                 handleExplainExecPlan(execPlan);
                 return;
@@ -1264,12 +1269,14 @@ public class StmtExecutor {
             String sql = originStmt != null ? originStmt.originStmt : "";
             String truncatedSql = sql.length() > 200 ? sql.substring(0, 200) + "..." : sql;
             LOG.error("LargeInPredicate optimization failed, sql: {}, error: {}. Will retry with" +
-                    " enable_large_in_predicate=false.", SqlCredentialRedactor.redact(truncatedSql), e.getMessage());
+                    " enable_large_in_predicate=false.", SqlCredentialRedactor.redact(truncatedSql),
+                    SqlCredentialRedactor.redactException(sql, e).getMessage());
             throw e;
         } catch (StarRocksException e) {
             String sql = originStmt != null ? originStmt.originStmt : "";
             // analysis exception only print message, not print the stack
-            LOG.info("execute Exception, sql: {}, error: {}", SqlCredentialRedactor.redact(sql), e.getMessage());
+            LOG.info("execute Exception, sql: {}, error: {}", SqlCredentialRedactor.redact(sql),
+                    SqlCredentialRedactor.redactException(sql, e).getMessage());
             context.getState().setError(LogUtil.getUnwoundExceptionMessage(e));
             if (parsedStmt instanceof KillStmt) {
                 // ignore kill stmt execute err(not monitor it)
@@ -1292,7 +1299,8 @@ public class StmtExecutor {
             }
         } catch (Throwable e) {
             String sql = originStmt != null ? originStmt.originStmt : "";
-            LOG.warn("execute Exception, sql: {}", SqlCredentialRedactor.redact(sql), e);
+            LOG.warn("execute Exception, sql: {}", SqlCredentialRedactor.redact(sql),
+                    SqlCredentialRedactor.redactException(sql, e));
             context.getState().setError(LogUtil.getUnwoundExceptionMessage(e));
             context.getState().setErrType(QueryState.ErrType.INTERNAL_ERR);
         } finally {
@@ -2976,7 +2984,8 @@ public class StmtExecutor {
                 if (sql == null) {
                     sql = originStmt.originStmt;
                 }
-                LOG.warn("DDL statement ({}) process failed.", SqlCredentialRedactor.redact(sql), e);
+                LOG.warn("DDL statement ({}) process failed.", SqlCredentialRedactor.redact(sql),
+                        redactException(e));
             }
             context.setState(e.getQueryState());
         } catch (DdlException | AlterJobException e) {
@@ -2989,7 +2998,8 @@ public class StmtExecutor {
             if (sql == null || sql.isEmpty()) {
                 sql = originStmt.originStmt;
             }
-            LOG.warn("DDL statement ({}) process failed.", SqlCredentialRedactor.redact(sql), e);
+            LOG.warn("DDL statement ({}) process failed.", SqlCredentialRedactor.redact(sql),
+                    redactException(e));
             context.getState().setError(e.getMessage());
         }
     }
@@ -3209,7 +3219,7 @@ public class StmtExecutor {
         try {
             handleDMLStmt(execPlan, stmt);
         } catch (Throwable t) {
-            LOG.warn("DML statement({}) process failed.", getRedactedOriginStmtInString(), t);
+            LOG.warn("DML statement({}) process failed.", getRedactedOriginStmtInString(), redactException(t));
             throw t;
         } finally {
             boolean isAsync = false;
@@ -3322,7 +3332,7 @@ public class StmtExecutor {
                 context.getState().setOk();
             } catch (QueryStateException e) {
                 if (e.getQueryState().getStateType() != MysqlStateType.OK) {
-                    LOG.warn("DDL statement({}) process failed.", getRedactedOriginStmtInString(), e);
+                    LOG.warn("DDL statement({}) process failed.", getRedactedOriginStmtInString(), redactException(e));
                 }
                 context.setState(e.getQueryState());
             }
@@ -3727,7 +3737,7 @@ public class StmtExecutor {
         } catch (Throwable t) {
             // if any throwable being thrown during insert operation, first we should abort this txn
             String failedSql = getRedactedOriginStmtInString();
-            LOG.warn("failed to handle stmt [{}] label: {}", failedSql, label, t);
+            LOG.warn("failed to handle stmt [{}] label: {}", failedSql, label, redactException(t));
             String errMsg = t.getMessage();
             if (errMsg == null) {
                 errMsg = "A problem occurred while executing the [ " + failedSql + "] statement with label:" + label;
@@ -3869,8 +3879,7 @@ public class StmtExecutor {
         return originStmt.originStmt;
     }
 
-    @VisibleForTesting
-    String getRedactedOriginStmtInString() {
+    public String getRedactedOriginStmtInString() {
         String sql = getOriginStmtInString();
         if (!SqlCredentialRedactor.mayNeedCredentialRedaction(sql)) {
             return sql;
@@ -4013,7 +4022,6 @@ public class StmtExecutor {
             if (needEncrypt || Config.enable_sql_desensitize_in_log) {
                 sql = AstToSQLBuilder.toSQL(parsedStmt, FormatOptions.allEnable()
                                 .setColumnSimplifyTableName(false)
-                                .setHideCredential(needEncrypt)
                                 .setEnableDigest(Config.enable_sql_desensitize_in_log))
                         .orElse("this is a desensitized sql");
             } else if (SqlCredentialRedactor.mayNeedCredentialRedaction(originSql)) {
@@ -4074,7 +4082,9 @@ public class StmtExecutor {
 
         if (ctx.getState().getStateType() == QueryState.MysqlStateType.ERR) {
             queryDetail.setState(QueryDetail.QueryMemState.FAILED);
-            queryDetail.setErrorMessage(ctx.getState().getErrorMessage());
+            // An error message can quote a secret of the statement where nothing marks it as one.
+            queryDetail.setErrorMessage(SqlCredentialRedactor.carriesSecret(getOriginStmtInString())
+                    ? ctx.getNormalizedErrorCode() : ctx.getState().getErrorMessage());
         } else {
             queryDetail.setState(QueryDetail.QueryMemState.FINISHED);
         }

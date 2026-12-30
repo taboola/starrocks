@@ -19,6 +19,7 @@ import com.starrocks.catalog.Database;
 import com.starrocks.catalog.OlapTable;
 import com.starrocks.common.LoadException;
 import com.starrocks.common.jmockit.Deencapsulation;
+import com.starrocks.common.util.ProfileManager;
 import com.starrocks.common.util.RuntimeProfile;
 import com.starrocks.persist.OriginStatementInfo;
 import com.starrocks.qe.ConnectContext;
@@ -28,6 +29,7 @@ import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.sql.ast.BrokerDesc;
 import com.starrocks.sql.ast.KeysType;
 import com.starrocks.sql.ast.LoadStmt;
+import com.starrocks.sql.common.AuditEncryptionChecker;
 import com.starrocks.thrift.TUniqueId;
 import com.starrocks.transaction.GlobalTransactionMgr;
 import com.starrocks.transaction.TransactionState;
@@ -37,6 +39,13 @@ import mockit.Mocked;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static com.starrocks.qe.StatementCredentialMaskingTest.KEY;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 public class LoadLoadingTaskTest {
@@ -181,5 +190,44 @@ public class LoadLoadingTaskTest {
             exceptionThrown = true;
         }
         Assertions.assertTrue(exceptionThrown);
+    }
+
+    @Test
+    public void testProfileMasksTheStatement(@Mocked GlobalStateMgr globalStateMgr) {
+        new Expectations() {
+            {
+                connectContext.getSessionVariable();
+                result = new SessionVariable();
+
+                GlobalStateMgr.getCurrentState();
+                result = globalStateMgr;
+
+                globalStateMgr.getVariableMgr();
+                minTimes = 0;
+                result = variableMgr;
+            }
+        };
+        String load = "LOAD LABEL db.label1 (DATA INFILE(\"s3://bucket/a.parquet\") INTO TABLE tbl) WITH BROKER";
+        String credential = " /* \"aws.s3.sse.customer_key\" = \"" + KEY + "\" */";
+        String shown = load + credential.replace("\"" + KEY + "\"", "***");
+        assertEquals(List.of(shown, shown), profileStatements(load + credential));
+        assertEquals(List.of(load, load), profileStatements(load));
+    }
+
+    // The statement shown by the profile of a running task and of a finished one.
+    private List<String> profileStatements(String sql) {
+        // Without a broker and a resource the profile takes the statement text, not SQL built from the statement.
+        LoadStmt stmt = new LoadStmt(null, null, (BrokerDesc) null, null, null);
+        assertFalse(AuditEncryptionChecker.needEncrypt(stmt));
+        LoadLoadingTask task = new LoadLoadingTask.Builder()
+                .setDb(new Database(10000L, "test"))
+                .setLoadStmt(stmt)
+                .setTable(new OlapTable(10001L, "tbl", null, KeysType.AGG_KEYS, null, null))
+                .setContext(connectContext)
+                .setOriginStmt(new OriginStatementInfo(sql))
+                .build();
+        return Stream.of(task.buildRunningTopLevelProfile(), task.buildFinishedTopLevelProfile())
+                .map(profile -> profile.getChild("Summary").getInfoString(ProfileManager.SQL_STATEMENT))
+                .collect(Collectors.toList());
     }
 }

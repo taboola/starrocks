@@ -45,6 +45,7 @@ import com.starrocks.common.DdlException;
 import com.starrocks.common.FeConstants;
 import com.starrocks.common.StarRocksHttpException;
 import com.starrocks.common.util.NetUtils;
+import com.starrocks.common.util.SqlCredentialRedactor;
 import com.starrocks.common.util.UUIDUtil;
 import com.starrocks.common.util.concurrent.lock.LockType;
 import com.starrocks.common.util.concurrent.lock.Locker;
@@ -156,7 +157,8 @@ public class TableQueryPlanAction extends RestBaseAction {
             }
 
             LOG.info("receive SQL statement [{}] from external service [ user [{}]] for database [{}] table [{}] warehouse [{}] ",
-                    sql, ConnectContext.get().getCurrentUserIdentity(), dbName, tableName, warehouseName);
+                    SqlCredentialRedactor.redact(sql), ConnectContext.get().getCurrentUserIdentity(), dbName, tableName,
+                    warehouseName);
 
             // check privilege for select, otherwise return HTTP 401
             Authorizer.checkTableAction(ConnectContext.get(), dbName, tableName, PrivilegeType.SELECT);
@@ -232,7 +234,8 @@ public class TableQueryPlanAction extends RestBaseAction {
             context.getSessionVariable().setSingleNodeExecPlan(false);
             context.getSessionVariable().setSqlSelectLimit(limit);
         } catch (Exception e) {
-            LOG.error("Get query plan for sql[{}] error, queryId: {}", sql, context.getQueryId(), e);
+            LOG.error("Get query plan for sql[{}] error, queryId: {}",
+                    SqlCredentialRedactor.redact(sql), context.getQueryId(), SqlCredentialRedactor.redactException(sql, e));
             throw new StarRocksHttpException(
                     HttpResponseStatus.INTERNAL_SERVER_ERROR,
                     "Invalid SQL: " + sql);
@@ -275,7 +278,7 @@ public class TableQueryPlanAction extends RestBaseAction {
         }
 
         if (execPlan == null) {
-            LOG.error("Null exec plan for sql[{}], queryId: {}", sql, context.getQueryId());
+            LOG.error("Null exec plan for sql[{}], queryId: {}", SqlCredentialRedactor.redact(sql), context.getQueryId());
             throw new StarRocksHttpException(HttpResponseStatus.INTERNAL_SERVER_ERROR,
                     "Invalid SQL: " + sql);
         }

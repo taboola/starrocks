@@ -110,7 +110,10 @@ public class HudiSliceScanner extends ConnectorScanner {
         }, t -> null);
         this.fsOptionsPropsMap = propsMap;
         for (Map.Entry<String, String> kv : params.entrySet()) {
-            LOG.debug("key = " + kv.getKey() + ", value = " + kv.getValue());
+            // The cloud properties hold keys.
+            if (!"fs_options_props".equals(kv.getKey())) {
+                LOG.debug("key = " + kv.getKey() + ", value = " + kv.getValue());
+            }
         }
         this.timeZone = params.get("time_zone");
     }

@@ -19,6 +19,7 @@ import com.google.common.collect.Sets;
 import com.starrocks.catalog.Column;
 import com.starrocks.common.Config;
 import com.starrocks.common.Pair;
+import com.starrocks.common.util.SqlCredentialRedactor;
 import com.starrocks.connector.parser.trino.TrinoParserUtils;
 import com.starrocks.connector.trino.TrinoParserUnsupportedException;
 import com.starrocks.qe.ConnectContext;
@@ -43,8 +44,10 @@ import com.starrocks.type.StructField;
 import com.starrocks.type.StructType;
 import com.starrocks.type.Type;
 import io.trino.sql.parser.StatementSplitter;
+import org.antlr.v4.runtime.ANTLRErrorListener;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.ConsoleErrorListener;
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.atn.LexerATNSimulator;
 import org.antlr.v4.runtime.atn.ParserATNSimulator;
@@ -85,7 +88,7 @@ public class SqlParser {
                 return parseWithStarRocksDialect(sql, sessionVariable);
             }
         } catch (OutOfMemoryError e) {
-            LOG.warn("parser out of memory, sql is:" + sql);
+            LOG.warn("parser out of memory");
             throw e;
         }
     }
@@ -113,12 +116,14 @@ public class SqlParser {
         } catch (ParsingException e) {
             // In Trino parser AstBuilder, it could throw ParsingException for unexpected exception,
             // use StarRocks parser to parse now.
-            LOG.warn("Trino parse sql [{}] error, cause by {}", sql, e);
+            LOG.warn("Trino parse sql [{}] error, cause by {}", SqlCredentialRedactor.redact(sql),
+                    SqlCredentialRedactor.redactException(sql, e));
             return rollbackStarRocksDialect(sql, sessionVariable, e);
         } catch (io.trino.sql.parser.ParsingException e) {
             // This sql does not use Trino syntax，use StarRocks parser to parse now.
             if (sql.toLowerCase().contains("select")) {
-                LOG.warn("Trino parse sql [{}] error, cause by {}", sql, e);
+                LOG.warn("Trino parse sql [{}] error, cause by {}", SqlCredentialRedactor.redact(sql),
+                        SqlCredentialRedactor.redactException(sql, e));
             }
             return rollbackStarRocksDialect(sql, sessionVariable, e);
         } catch (TrinoParserUnsupportedException e) {
@@ -128,7 +133,8 @@ public class SqlParser {
         } catch (UnsupportedException e) {
             // For unsupported statement, it can not be parsed by trino or StarRocks parser, both parser
             // can not support it now, we just throw the exception here to give user more information
-            LOG.warn("Sql [{}] are not supported by trino parser, cause by {}", sql, e);
+            LOG.warn("Sql [{}] are not supported by trino parser, cause by {}", SqlCredentialRedactor.redact(sql),
+                    SqlCredentialRedactor.redactException(sql, e));
             throw e;
         }
         if (statements.isEmpty() || statements.stream().anyMatch(Objects::isNull)) {
@@ -153,7 +159,8 @@ public class SqlParser {
         try {
             return parseWithStarRocksDialect(sql, sessionVariable);
         } catch (Exception starRocksException) {
-            LOG.warn("StarRocks parse sql [{}] error, cause by {}", sql, starRocksException);
+            LOG.warn("StarRocks parse sql [{}] error, cause by {}", SqlCredentialRedactor.redact(sql),
+                    SqlCredentialRedactor.redactException(sql, starRocksException));
             if (trinoException instanceof UnsupportedException) {
                 throw unsupportedException(String.format("Trino parser parse sql error: [%s], " +
                         "and StarRocks parser also can not parse: [%s]", trinoException, starRocksException));
@@ -334,11 +341,28 @@ public class SqlParser {
         }
     }
 
+    /**
+     * The syntax tree of the statements in the StarRocks dialect, without building an AST. Nothing is printed or
+     * logged, and text that the lexer or the parser rejects throws.
+     */
+    public static ParserRuleContext parseSyntaxTree(String sql, SessionVariable sessionVariable) {
+        return invokeParser(sql, sessionVariable, new ErrorHandler(),
+                com.starrocks.sql.parser.StarRocksParser::sqlStatements).first;
+    }
+
     private static Pair<ParserRuleContext, com.starrocks.sql.parser.StarRocksParser> invokeParser(
             String sql, SessionVariable sessionVariable,
             Function<com.starrocks.sql.parser.StarRocksParser, ParserRuleContext> parseFunction) {
+        return invokeParser(sql, sessionVariable, ConsoleErrorListener.INSTANCE, parseFunction);
+    }
+
+    private static Pair<ParserRuleContext, com.starrocks.sql.parser.StarRocksParser> invokeParser(
+            String sql, SessionVariable sessionVariable, ANTLRErrorListener lexerErrorListener,
+            Function<com.starrocks.sql.parser.StarRocksParser, ParserRuleContext> parseFunction) {
         com.starrocks.sql.parser.StarRocksLexer lexer =
                 new com.starrocks.sql.parser.StarRocksLexer(new CaseInsensitiveStream(CharStreams.fromString(sql)));
+        lexer.removeErrorListeners();
+        lexer.addErrorListener(lexerErrorListener);
         lexer.setSqlMode(sessionVariable.getSqlMode());
         if (Config.enable_concurrent_parse_optimization) {
             DFA[] lexerDecisionDFA = new DFA[StarRocksLexer._ATN.getNumberOfDecisions()];

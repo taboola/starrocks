@@ -39,6 +39,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
+import static com.starrocks.qe.StatementCredentialMaskingTest.KEY;
+import static com.starrocks.qe.StatementCredentialMaskingTest.captureLogs;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -361,5 +363,21 @@ public class AlterJobMgrEditLogTest {
         Assertions.assertTrue(AlterJobMgr.clearsOnInactivation(oldInactive, columnChanged));
         Assertions.assertFalse(AlterJobMgr.clearsOnInactivation(oldInactive, AlterJobMgr.MANUAL_INACTIVE_MV_REASON));
     }
-}
 
+    @Test
+    public void testViewDefinitionIsLoggedMasked() throws Throwable {
+        localMetastore.createDb("test_db");
+        Database db = localMetastore.getDb("test_db");
+        View view = new View(1L, "test_view", new ArrayList<>());
+        view.setInlineViewDefWithSqlMode("SELECT 1 AS x", 0L);
+        db.registerTableUnlocked(view);
+        String definition = "SELECT 'aws.s3.sse.customer_key' = '" + KEY + "' AS x";
+        AlterViewInfo alterViewInfo = new AlterViewInfo(db.getId(), view.getId(), definition,
+                List.of(new Column("x", com.starrocks.type.BooleanType.BOOLEAN)), 0L, null, definition);
+        List<String> expected = List.of("modify view[test_view] definition to SELECT 'aws.s3.sse.customer_key' = *** AS x");
+
+        Assertions.assertEquals(expected, captureLogs(() -> alterJobMgr.alterView(alterViewInfo), AlterJobMgr.class));
+        Assertions.assertEquals(expected,
+                captureLogs(() -> alterJobMgr.replayAlterView(alterViewInfo), AlterJobMgr.class));
+    }
+}

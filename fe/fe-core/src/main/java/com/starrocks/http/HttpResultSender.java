@@ -32,6 +32,7 @@
 package com.starrocks.http;
 
 import com.google.gson.JsonObject;
+import com.starrocks.common.util.SqlCredentialRedactor;
 import com.starrocks.qe.RowBatch;
 import com.starrocks.qe.ShowResultSet;
 import com.starrocks.qe.scheduler.Coordinator;
@@ -128,7 +129,7 @@ public class HttpResultSender {
                 if (!channel.channel().isActive()) {
                     coord.cancel("channel is closed, cancel query");
                     LOG.warn("http query:channel is closed, cancel query, query id:{}, query:{}", coord.getQueryId(),
-                            sql);
+                            SqlCredentialRedactor.redact(sql));
                     return;
                 }
                 count++;

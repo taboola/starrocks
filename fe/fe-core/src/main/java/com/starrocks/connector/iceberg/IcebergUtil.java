@@ -16,13 +16,16 @@ package com.starrocks.connector.iceberg;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import com.starrocks.catalog.Catalog;
 import com.starrocks.catalog.IcebergTable;
 import com.starrocks.common.util.TimeUtils;
 import com.starrocks.connector.CatalogConnector;
 import com.starrocks.connector.exception.StarRocksConnectorException;
+import com.starrocks.connector.share.credential.AwsSseCUtil;
 import com.starrocks.credential.CloudConfiguration;
 import com.starrocks.credential.CloudConfigurationFactory;
 import com.starrocks.credential.CloudType;
+import com.starrocks.credential.aws.AwsCloudConfiguration;
 import com.starrocks.planner.SlotDescriptor;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.thrift.TExprMinMaxValue;
@@ -36,6 +39,7 @@ import org.apache.iceberg.Schema;
 import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.TableProperties;
+import org.apache.iceberg.aws.s3.S3FileIOProperties;
 import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.io.FileIO;
 import org.apache.iceberg.types.Conversions;
@@ -274,9 +278,10 @@ public final class IcebergUtil {
         Preconditions.checkState(connector != null,
                 String.format("connector of catalog %s should not be null", catalogName));
 
+        Map<String, String> tableProperties = icebergTable.getNativeTable().io().properties();
         // Try to get vended credentials from loadTable response
         CloudConfiguration vendedCredentialsCloudConfiguration = CloudConfigurationFactory.
-                buildCloudConfigurationForVendedCredentials(icebergTable.getNativeTable().io().properties(),
+                buildCloudConfigurationForVendedCredentials(tableProperties,
                         icebergTable.getNativeTable().location());
         if (vendedCredentialsCloudConfiguration.getCloudType() != CloudType.DEFAULT) {
             return vendedCredentialsCloudConfiguration;
@@ -288,14 +293,79 @@ public final class IcebergUtil {
                 buildCloudConfigurationForVendedCredentials(connector.getMetadata().getCatalogProperties(),
                         icebergTable.getNativeTable().location());
         if (catalogConfigCloudConfiguration.getCloudType() != CloudType.DEFAULT) {
-            return catalogConfigCloudConfiguration;
+            return CloudConfigurationFactory.withTableSseC(catalogConfigCloudConfiguration, tableProperties);
         }
 
         // Fall back to user-provided catalog credentials
         CloudConfiguration cloudConfiguration = connector.getMetadata().getCloudConfiguration();
         Preconditions.checkState(cloudConfiguration != null,
                 String.format("cloudConfiguration of catalog %s should not be null", catalogName));
+        return CloudConfigurationFactory.withTableSseC(cloudConfiguration, tableProperties);
+    }
+
+    // True for aws.s3.sse.type = sse-c or s3.sse.type = custom. Native catalogs lower-case iceberg.catalog.* keys,
+    // so the native key is matched ignoring case, with or without that prefix.
+    public static boolean catalogPropertiesRequestSseC(Map<String, String> catalogProperties) {
+        if (catalogProperties == null) {
+            return false;
+        }
+        return AwsSseCUtil.isSseCEnabled(catalogProperties) || catalogProperties.entrySet().stream().anyMatch(
+                entry -> (S3FileIOProperties.SSE_TYPE.equalsIgnoreCase(entry.getKey())
+                        || (IcebergCatalogProperties.ICEBERG_CUSTOM_PROPERTIES_PREFIX + S3FileIOProperties.SSE_TYPE)
+                                .equalsIgnoreCase(entry.getKey()))
+                        && CloudConfigurationFactory.isNativeCustomSseType(entry.getValue()));
+    }
+
+    // Like getVendedCloudConfiguration, but for write sinks: BE output streams do not send the SSE-C headers.
+    public static CloudConfiguration getVendedCloudConfigurationForWrite(String catalogName, IcebergTable icebergTable) {
+        CloudConfiguration cloudConfiguration = getVendedCloudConfiguration(catalogName, icebergTable);
+        if ((cloudConfiguration instanceof AwsCloudConfiguration
+                && ((AwsCloudConfiguration) cloudConfiguration).isEnableSseC())
+                || catalogPropertiesRequestSseC(icebergTable.getNativeTable().io().properties())
+                || catalogRequestsSseC(catalogName)) {
+            throw new StarRocksConnectorException(
+                    "Writing to Iceberg tables backed by SSE-C encrypted S3 (aws.s3.sse.type = sse-c) is not " +
+                            "supported; the SSE-C settings apply to reads only.");
+        }
         return cloudConfiguration;
+    }
+
+    // Like getVendedCloudConfiguration, but for scans: BE gets the SSE-C key only with an AWS configuration.
+    public static CloudConfiguration getVendedCloudConfigurationForRead(String catalogName, IcebergTable icebergTable) {
+        CloudConfiguration cloudConfiguration = getVendedCloudConfiguration(catalogName, icebergTable);
+        if (cloudConfiguration.getCloudType() == CloudType.AWS) {
+            return cloudConfiguration;
+        }
+        Map<String, String> tableProperties = icebergTable.getNativeTable().io().properties();
+        // As for what BE gets (CloudConfigurationFactory.withTableSseC), a table's own s3.sse.type decides alone.
+        if ((tableProperties.containsKey(S3FileIOProperties.SSE_TYPE)
+                ? CloudConfigurationFactory.isNativeCustomSseType(tableProperties.get(S3FileIOProperties.SSE_TYPE))
+                : catalogPropertiesRequestSseC(tableProperties) || catalogRequestsSseC(catalogName))
+                && icebergTable.getNativeTable().location().matches("(?i)s3[an]?://.*")) {
+            throw new StarRocksConnectorException(
+                    "Reading Iceberg tables backed by SSE-C encrypted S3 needs an AWS authentication method in the " +
+                            "catalog, for example aws.s3.use_aws_sdk_default_behavior, or S3 credentials vended by " +
+                            "the REST catalog.");
+        }
+        return cloudConfiguration;
+    }
+
+    // The catalog's own properties count too: the resolved configuration is CloudType.DEFAULT without AWS
+    // credentials, and a REST server can remove or override SSE-C in a table's FileIO properties.
+    private static boolean catalogRequestsSseC(String catalogName) {
+        Catalog catalog = GlobalStateMgr.getCurrentState().getCatalogMgr().getCatalogByName(catalogName);
+        return (catalog != null && catalogPropertiesRequestSseC(catalog.getConfig()))
+                || catalogPropertiesRequestSseC(GlobalStateMgr.getCurrentState().getConnectorMgr()
+                        .getConnector(catalogName).getMetadata().getCatalogProperties());
+    }
+
+    // FileIO.properties() is optional; a FileIO without it shows no SSE-C settings.
+    public static Map<String, String> fileIoProperties(org.apache.iceberg.Table table) {
+        try {
+            return table.io().properties();
+        } catch (UnsupportedOperationException e) {
+            return Map.of();
+        }
     }
 
     public static void checkFileFormatSupportedDelete(FileScanTask fileScanTask, boolean uedForDelete) {

@@ -21,6 +21,8 @@
 #include <aws/s3/model/CreateBucketRequest.h>
 #include <aws/s3/model/DeleteBucketRequest.h>
 #include <aws/s3/model/DeleteObjectRequest.h>
+#include <aws/s3/model/GetObjectRequest.h>
+#include <aws/s3/model/HeadObjectRequest.h>
 #include <aws/s3/model/PutObjectRequest.h>
 #include <gtest/gtest.h>
 
@@ -226,5 +228,35 @@ TEST_F(S3InputStreamTest, test_prefetch) {
 
     ASSIGN_OR_ABORT(auto r, f->read(buf, sizeof(buf)));
     ASSERT_EQ("012345", std::string_view(buf, r));
+}
+
+// The suite name avoids "S3": the default gtest filter excludes *S3*.
+TEST(SseCInputStreamHeaderTest, apply_sse_customer_key) {
+    S3InputStream stream(nullptr, "bucket", "object");
+
+    Aws::S3::Model::GetObjectRequest disabled;
+    stream.apply_sse_customer_key(disabled);
+    EXPECT_FALSE(disabled.SSECustomerKeyHasBeenSet());
+
+    stream.set_sse_customer_key("base64-key", "base64-md5");
+    Aws::S3::Model::GetObjectRequest get_request;
+    stream.apply_sse_customer_key(get_request);
+    EXPECT_TRUE(get_request.SSECustomerKeyHasBeenSet());
+    EXPECT_EQ("AES256", get_request.GetSSECustomerAlgorithm());
+    EXPECT_EQ("base64-key", get_request.GetSSECustomerKey());
+    EXPECT_EQ("base64-md5", get_request.GetSSECustomerKeyMD5());
+
+    Aws::S3::Model::HeadObjectRequest head_request;
+    stream.apply_sse_customer_key(head_request);
+    EXPECT_TRUE(head_request.SSECustomerKeyHasBeenSet());
+    EXPECT_EQ("AES256", head_request.GetSSECustomerAlgorithm());
+    EXPECT_EQ("base64-key", head_request.GetSSECustomerKey());
+    EXPECT_EQ("base64-md5", head_request.GetSSECustomerKeyMD5());
+
+    stream.set_sse_customer_key("base64-key", "");
+    Aws::S3::Model::GetObjectRequest no_md5;
+    stream.apply_sse_customer_key(no_md5);
+    EXPECT_TRUE(no_md5.SSECustomerKeyHasBeenSet());
+    EXPECT_FALSE(no_md5.SSECustomerKeyMD5HasBeenSet());
 }
 } // namespace starrocks::io

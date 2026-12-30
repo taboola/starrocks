@@ -31,12 +31,14 @@
 #include <fmt/core.h>
 
 #include <algorithm>
+#include <boost/algorithm/string.hpp>
 #include <ctime>
 #include <limits>
 
 #include "common/config.h"
 #include "common/http/content_type.h"
 #include "common/s3_uri.h"
+#include "fs/credential/cloud_configuration_factory.h"
 #include "fs/encrypt_file.h"
 #include "fs/output_stream_adapter.h"
 #include "gutil/casts.h"
@@ -468,6 +470,43 @@ static int64_t read_ahead_size_from_options(const FSOptions& options) {
     return read_ahead_size;
 }
 
+// The AWS cloud properties when they request SSE-C, with or without a key, otherwise nullptr. Only reads send the
+// customer key, so write paths reject SSE-C.
+static const std::map<std::string, std::string>* sse_c_properties_from_options(const FSOptions& options) {
+    const TCloudConfiguration* cloud_configuration = options.get_cloud_configuration();
+    if (cloud_configuration == nullptr || !cloud_configuration->__isset.cloud_type ||
+        cloud_configuration->cloud_type != TCloudType::AWS || !cloud_configuration->__isset.cloud_properties) {
+        return nullptr;
+    }
+    auto type_itr = cloud_configuration->cloud_properties.find(AWS_S3_SSE_TYPE);
+    if (type_itr == cloud_configuration->cloud_properties.end() ||
+        !boost::algorithm::iequals(
+                boost::algorithm::trim_copy_if(type_itr->second, boost::algorithm::is_any_of(" \t\r\n")),
+                AWS_S3_SSE_TYPE_SSE_C)) {
+        return nullptr;
+    }
+    return &cloud_configuration->cloud_properties;
+}
+
+bool sse_c_requested_in_options(const FSOptions& options) {
+    return sse_c_properties_from_options(options) != nullptr;
+}
+
+static Status apply_sse_c_from_options(io::S3InputStream* input_stream, const FSOptions& options) {
+    const auto* properties = sse_c_properties_from_options(options);
+    if (properties == nullptr) {
+        return Status::OK();
+    }
+    auto key_itr = properties->find(AWS_S3_SSE_KEY);
+    if (key_itr == properties->end() || key_itr->second.empty()) {
+        return Status::InvalidArgument(
+                fmt::format("{} = {} requires {}", AWS_S3_SSE_TYPE, AWS_S3_SSE_TYPE_SSE_C, AWS_S3_SSE_KEY));
+    }
+    auto md5_itr = properties->find(AWS_S3_SSE_KEY_MD5);
+    input_stream->set_sse_customer_key(key_itr->second, md5_itr != properties->end() ? md5_itr->second : std::string());
+    return Status::OK();
+}
+
 StatusOr<std::unique_ptr<RandomAccessFile>> S3FileSystem::new_random_access_file(const RandomAccessFileOptions& opts,
                                                                                  const std::string& path) {
     S3URI uri;
@@ -478,6 +517,7 @@ StatusOr<std::unique_ptr<RandomAccessFile>> S3FileSystem::new_random_access_file
     auto read_ahead_size = read_ahead_size_from_options(_options);
     auto input_stream =
             std::make_unique<io::S3InputStream>(std::move(client), uri.bucket(), uri.key(), read_ahead_size);
+    RETURN_IF_ERROR(apply_sse_c_from_options(input_stream.get(), _options));
     return RandomAccessFile::from(std::move(input_stream), path, false, opts.encryption_info);
 }
 
@@ -491,6 +531,7 @@ StatusOr<std::unique_ptr<RandomAccessFile>> S3FileSystem::new_random_access_file
     auto read_ahead_size = read_ahead_size_from_options(_options);
     auto input_stream =
             std::make_unique<io::S3InputStream>(std::move(client), uri.bucket(), uri.key(), read_ahead_size);
+    RETURN_IF_ERROR(apply_sse_c_from_options(input_stream.get(), _options));
     if (file_info.size.has_value()) {
         input_stream->set_size(file_info.size.value());
     }
@@ -507,6 +548,7 @@ StatusOr<std::unique_ptr<SequentialFile>> S3FileSystem::new_sequential_file(cons
     auto read_ahead_size = read_ahead_size_from_options(_options);
     auto input_stream =
             std::make_unique<io::S3InputStream>(std::move(client), uri.bucket(), uri.key(), read_ahead_size);
+    RETURN_IF_ERROR(apply_sse_c_from_options(input_stream.get(), _options));
 
     return SequentialFile::from(std::move(input_stream), path, opts.encryption_info);
 }
@@ -530,6 +572,9 @@ StatusOr<std::unique_ptr<WritableFile>> S3FileSystem::new_writable_file(const Wr
     // here we assume that the caller can ensure that the file does not exist by themself.
     if (opts.mode != FileSystem::CREATE_OR_OPEN_WITH_TRUNCATE && opts.mode != FileSystem::MUST_CREATE) {
         return Status::NotSupported(fmt::format("S3FileSystem does not support open mode {}", opts.mode));
+    }
+    if (sse_c_requested_in_options(_options)) {
+        return Status::NotSupported("writing to SSE-C encrypted S3 is not supported");
     }
     auto client = new_s3client(uri, _options);
     // Use provided content_type or default to application/octet-stream
@@ -555,6 +600,9 @@ Status S3FileSystem::rename_file(const std::string& src, const std::string& targ
     }
     if (!dest_uri.parse(target)) {
         return Status::InvalidArgument(fmt::format("Invalid target S3 URI: {}", target));
+    }
+    if (sse_c_requested_in_options(_options)) {
+        return Status::NotSupported("renaming objects on SSE-C encrypted S3 is not supported");
     }
     auto client = new_s3client(src_uri, _options, S3ClientFactory::OperationType::RENAME_FILE);
     Aws::S3::Model::CopyObjectRequest copy_request;
@@ -855,6 +903,9 @@ Status S3FileSystem::iterate_dir2_v1(const std::string& dir, const std::function
 
 // Creating directory is actually creating an object of key "dirname/"
 Status S3FileSystem::create_dir(const std::string& dirname) {
+    if (sse_c_requested_in_options(_options)) {
+        return Status::NotSupported("creating directories on SSE-C encrypted S3 is not supported");
+    }
     auto st = S3FileSystem::is_directory(dirname).status();
     if (st.ok()) {
         return Status::AlreadyExist(dirname);

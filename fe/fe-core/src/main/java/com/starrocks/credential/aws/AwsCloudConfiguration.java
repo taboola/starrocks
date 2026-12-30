@@ -15,6 +15,7 @@
 package com.starrocks.credential.aws;
 
 import com.staros.proto.FileStoreInfo;
+import com.starrocks.connector.share.credential.AwsSseCUtil;
 import com.starrocks.connector.share.credential.CloudConfigurationConstants;
 import com.starrocks.credential.CloudConfiguration;
 import com.starrocks.credential.CloudType;
@@ -26,7 +27,7 @@ import org.apache.hadoop.fs.s3a.S3AFileSystem;
 
 import java.util.Map;
 
-public class AwsCloudConfiguration extends CloudConfiguration {
+public class AwsCloudConfiguration extends CloudConfiguration implements Cloneable {
 
     private static final int DEFAULT_NUM_OF_PARTITIONED_PREFIX = 256;
 
@@ -42,6 +43,14 @@ public class AwsCloudConfiguration extends CloudConfiguration {
     private boolean enablePartitionedPrefix = false;
 
     private int numOfPartitionedPrefix = 0;
+
+    // SSE-C (customer-provided key): the base64 key and MD5 are threaded to the BE data reader (toThrift) and
+    // the S3A metadata path (applyToConfiguration). The Iceberg S3FileIO path is handled in IcebergConnector.
+    private boolean enableSseC = false;
+
+    private String sseCKey;
+
+    private String sseCKeyMd5;
 
     public AwsCloudConfiguration(AwsCloudCredential awsCloudCredential) {
         this.awsCloudCredential = awsCloudCredential;
@@ -67,6 +76,10 @@ public class AwsCloudConfiguration extends CloudConfiguration {
         return this.awsCloudCredential;
     }
 
+    public boolean isEnableSseC() {
+        return this.enableSseC;
+    }
+
     @Override
     public void applyToConfiguration(Configuration configuration) {
         super.applyToConfiguration(configuration);
@@ -90,6 +103,11 @@ public class AwsCloudConfiguration extends CloudConfiguration {
 
         configuration.set(Constants.PATH_STYLE_ACCESS, String.valueOf(getEnablePathStyleAccess()));
         configuration.set(Constants.SECURE_CONNECTIONS, String.valueOf(enableSSL));
+        if (enableSseC) {
+            // Hadoop S3A SSE-C (S3A fallback / non-Iceberg Hadoop catalogs). S3A derives the MD5 itself.
+            configuration.set(Constants.S3_ENCRYPTION_ALGORITHM, AwsSseCUtil.SSE_C_ALGORITHM_S3A);
+            configuration.set(Constants.S3_ENCRYPTION_KEY, sseCKey);
+        }
         awsCloudCredential.applyToConfiguration(configuration);
     }
 
@@ -124,6 +142,33 @@ public class AwsCloudConfiguration extends CloudConfiguration {
             enablePathStyleAccess = Boolean.parseBoolean(
                 properties.get(CloudConfigurationConstants.AWS_S3_ENABLE_PATH_STYLE_ACCESS));
         }
+        loadSseCFields(properties);
+    }
+
+    // A copy, because the catalog's configuration is shared by all its tables.
+    public AwsCloudConfiguration withSseC(Map<String, String> sseProperties) {
+        try {
+            AwsCloudConfiguration copy = (AwsCloudConfiguration) super.clone();
+            copy.loadSseCFields(sseProperties);
+            return copy;
+        } catch (CloneNotSupportedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private void loadSseCFields(Map<String, String> properties) {
+        // Rejects a bad key, a mismatched MD5 and a non-TLS connection.
+        sseCKeyMd5 = AwsSseCUtil.validateAndGetKeyMd5(properties);
+        enableSseC = AwsSseCUtil.isSseCEnabled(properties);
+        sseCKey = null;
+        if (enableSseC) {
+            // Not from the properties, which may hold the SSE-C settings only.
+            AwsSseCUtil.validateSseCTls(Map.of(
+                    CloudConfigurationConstants.AWS_S3_SSE_TYPE, CloudConfigurationConstants.AWS_S3_SSE_TYPE_SSE_C,
+                    CloudConfigurationConstants.AWS_S3_ENABLE_SSL, String.valueOf(enableSSL),
+                    CloudConfigurationConstants.AWS_S3_ENDPOINT, awsCloudCredential.getEndpoint()));
+            sseCKey = AwsSseCUtil.canonicalizeKey(properties.get(CloudConfigurationConstants.AWS_S3_SSE_KEY));
+        }
     }
 
     @Override
@@ -134,6 +179,13 @@ public class AwsCloudConfiguration extends CloudConfiguration {
         properties.put(CloudConfigurationConstants.AWS_S3_ENABLE_PATH_STYLE_ACCESS,
                 String.valueOf(getEnablePathStyleAccess()));
         properties.put(CloudConfigurationConstants.AWS_S3_ENABLE_SSL, String.valueOf(enableSSL));
+        if (enableSseC) {
+            // Threaded to the BE data reader, which sets the SSE-C headers per GetObject/HeadObject request.
+            properties.put(CloudConfigurationConstants.AWS_S3_SSE_TYPE,
+                    CloudConfigurationConstants.AWS_S3_SSE_TYPE_SSE_C);
+            properties.put(CloudConfigurationConstants.AWS_S3_SSE_KEY, sseCKey);
+            properties.put(CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5, sseCKeyMd5);
+        }
         awsCloudCredential.toThrift(properties);
     }
 
@@ -166,6 +218,9 @@ public class AwsCloudConfiguration extends CloudConfiguration {
                 ", cred=" + awsCloudCredential.toCredString() +
                 ", enablePathStyleAccess=" + getEnablePathStyleAccess() +
                 ", enableSSL=" + enableSSL +
+                // Appended only when enabled so the default output (and the exact-string tests) are unchanged;
+                // the MD5 distinguishes catalogs with different keys, since toConfString is the FS cache key.
+                (enableSseC ? ", enableSseC=true, sseCKeyMd5='" + sseCKeyMd5 + "'" : "") +
                 '}';
     }
 }

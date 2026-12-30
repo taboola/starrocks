@@ -64,6 +64,7 @@ import com.starrocks.common.InvalidOlapTableStateException;
 import com.starrocks.common.MaterializedViewExceptions;
 import com.starrocks.common.MetaNotFoundException;
 import com.starrocks.common.StarRocksException;
+import com.starrocks.common.util.SqlCredentialRedactor;
 import com.starrocks.common.util.concurrent.lock.LockType;
 import com.starrocks.common.util.concurrent.lock.Locker;
 import com.starrocks.persist.AlterMaterializedViewBaseTableInfosLog;
@@ -787,7 +788,7 @@ public class AlterJobMgr {
             });
             AlterMVJobExecutor.inactiveRelatedMaterializedViewsRecursive(view,
                     MaterializedViewExceptions.inactiveReasonForBaseViewChanged(view.getName()), false);
-            LOG.info("modify view[{}] definition to {}", view.getName(), inlineViewDef);
+            LOG.info("modify view[{}] definition to {}", view.getName(), SqlCredentialRedactor.redact(inlineViewDef));
         } finally {
             locker.unLockTablesWithIntensiveDbLock(db.getId(), Lists.newArrayList(view.getId()), LockType.WRITE);
         }
@@ -814,7 +815,8 @@ public class AlterJobMgr {
             view.setComment(alterViewInfo.getComment());
             AlterMVJobExecutor.inactiveRelatedMaterializedViewsRecursive(view,
                     MaterializedViewExceptions.inactiveReasonForBaseViewChanged(view.getName()), true);
-            LOG.info("modify view[{}] definition to {}", view.getName(), alterViewInfo.getInlineViewDef());
+            LOG.info("modify view[{}] definition to {}", view.getName(),
+                    SqlCredentialRedactor.redact(alterViewInfo.getInlineViewDef()));
         } finally {
             locker.unLockTablesWithIntensiveDbLock(db.getId(), Lists.newArrayList(view.getId()), LockType.WRITE);
         }

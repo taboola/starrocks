@@ -583,6 +583,33 @@ AWS S3 的 `StorageCredentialParams`：
 - 必需：否
 - 描述：您的 IAM 用户的秘密密钥。如果使用基于 IAM 用户的身份验证方法访问 AWS S3，则必须指定此参数。
 
+###### aws.s3.sse.type
+
+- 必需：否
+- 描述：Iceberg 表对象所使用的 S3 服务端加密（Server-Side Encryption）类型。有效值：`none`（默认）和 `sse-c`（使用客户自备密钥的服务端加密，SSE-C）。当表的数据文件和元数据文件使用 SSE-C 加密时，请将其设置为 `sse-c`。SSE-C 仅适用于读操作，因此 SSE-C Catalog 为只读。以下操作会被拒绝：INSERT、CTAS、DELETE、TRUNCATE TABLE、CREATE TABLE、DROP TABLE、ALTER TABLE（包括 `ALTER TABLE ... EXECUTE` 存储过程）、CREATE VIEW、ALTER VIEW、CREATE DATABASE、DROP DATABASE 和 `CALL <catalog>.system.register_table`。DROP VIEW 仍可执行；对元数据文件缺失的表执行 DROP TABLE（仅删除 Catalog 中的条目）也可执行。SSE-C 需要 TLS 连接，因此 `aws.s3.enable_ssl` 必须为 `true`（默认值），且 `aws.s3.endpoint` 不能使用明文 `http://` 协议，以 `iceberg.catalog.aws.s3.endpoint` 设置时同样如此。SSE-C 按外部 Catalog 配置，不支持在存储卷（storage volume）上使用。本发行版的 v4.1.7 构建中可用；它不属于上游 StarRocks。
+
+###### aws.s3.sse.customer_key
+
+- 必需：否
+- 描述：用于加密对象的 base64 编码的 256 位 AES 密钥。当 `aws.s3.sse.type` 为 `sse-c` 时必需。该密钥必须与写入对象时使用的密钥一致，否则 S3 会拒绝请求。该值在 `SHOW CREATE CATALOG`、`SHOW PROCESSLIST` 和审计日志中会被脱敏。
+
+###### aws.s3.sse.customer_key_md5
+
+- 必需：否
+- 描述：客户密钥原始（base64 解码后）字节的 base64 编码 MD5 摘要（S3 要求）。可选；当省略时，StarRocks 会根据 `aws.s3.sse.customer_key` 自动计算。如果提供的值与密钥不匹配，Catalog 创建将失败。如果显式设置了该参数，则通过 `ALTER CATALOG` 更换密钥时，还必须将该参数设置为新密钥的 MD5 或 `''`。
+
+:::note
+
+- SSE-C 只能通过 `aws.s3.sse.*` 配置。如果 Catalog 设置了 Iceberg 自带的 `s3.sse.type = custom`（无论是否带 `iceberg.catalog.` 前缀），或任何 `iceberg.catalog.aws.s3.sse.*` 属性，该 Catalog 会被拒绝。由于 `ALTER CATALOG` 无法删除旧属性，已经使用上述写法的 Catalog 必须先删除，再改用 `aws.s3.sse.*` 重新创建。请先记录该 Catalog 已授予的权限：这些权限不会带到新的 Catalog。REST 服务端针对某个表下发的 `s3.sse.*` 设置仍受支持，BE 使用与 FE 相同的密钥。StarRocks 从 `loadTable` 响应的 `config` 中读取这些设置；服务端仅在 `storage-credentials` 中下发的设置不会生效。服务端下发 `s3.sse.type = custom` 的表是只读的，即使所在 Catalog 未配置 SSE-C：对它的写入、DELETE、TRUNCATE TABLE、ALTER TABLE 和 DROP TABLE 都会被拒绝。
+- 只有在同时存在 AWS 凭证配置时，BE 才会收到客户密钥。因此，SSE-C Catalog 需要由 REST Catalog 下发的 S3 Vended Credential，或在 Catalog 中显式指定一种 `aws.s3` 认证方式，例如使用 AWS 默认凭证链的 `aws.s3.use_aws_sdk_default_behavior = true`。两者都没有时，元数据可以读取，但需要读取 S3 上 Iceberg 表数据的查询（包括对该查询执行 `EXPLAIN`）会失败，错误信息会说明需要设置什么。
+- `aws.s3.sse.*` 由通用的 AWS 凭证加载器解析，因此 SSE-C 同样会对其他基于 S3 的 Catalog（Hive、Hudi、Delta Lake）以及读取相同对象的 `FILES()` 和 broker load 生效。对于这些场景，读取可以成功，但使用原生 S3 writer 的写入会在 BE 失败，且没有 FE 预检查。
+- SSE-C 由原生 S3 reader 应用。`libhdfs` 回退路径（`fallback_to_hadoop_fs_list` 包含 `s3://` 或 `s3a://`）不会发送 SSE-C 请求头，因此经由该路径的读取会失败。经由该路径的写入不会被拒绝，写出的对象不会用客户密钥加密。
+- 无论相关配置如何，扫描 SSE-C 数据时都不会使用 Data Cache、Parquet Footer 缓存、Page Cache 或 FE 上的 Iceberg 元数据文件缓存，因为这些缓存的缓存键不包含客户密钥。因此，重复扫描可能会再次从 S3 读取相同的数据，`CACHE SELECT` 也不会为这些表缓存任何内容。
+- 请勿在读取 SSE-C Catalog 的 BE/CN 节点上启用 AWS SDK 的 trace/debug 日志（`aws_sdk_logging_trace_enabled`）：SDK 会将请求头（包含客户密钥）记录到日志中。当 `sys_log_level` 为 `DEBUG` 时，FE 上也会发生同样的情况，因此使用 SSE-C Catalog 时请勿使用该级别。
+- 对外部 Catalog 执行 `BACKUP` 时，其属性（包括客户密钥）会以未脱敏的形式存储在备份仓库中。请限制对该仓库的访问。
+
+:::
+
 有关如何选择访问 AWS S3 的身份验证方法以及如何在 AWS IAM 控制台中配置访问控制策略的信息，请参见 [访问 AWS S3 的身份验证参数](../../../integrations/csp_auth/authenticate_to_aws_resources.md#authentication-parameters-for-accessing-aws-s3)。
 
 </TabItem>
@@ -608,6 +635,12 @@ AWS S3 的 `StorageCredentialParams`：
 "aws.s3.access_key" = "<iam_user_access_key>",
 "aws.s3.secret_key" = "<iam_user_secret_key>"
 ```
+
+:::note
+
+SSE-C（`aws.s3.sse.type = sse-c`）需要 TLS，不能与 `aws.s3.enable_ssl = false` 一起使用。要在 MinIO 或其他 S3 兼容系统上读取 SSE-C 表，请启用 TLS（`aws.s3.enable_ssl = true`）。
+
+:::
 
 MinIO 和其他 S3 兼容系统的 `StorageCredentialParams`：
 
@@ -1491,7 +1524,7 @@ StarRocks 使用最近最少使用（LRU）算法来缓存和驱逐数据。基�
 ##### iceberg_metadata_memory_cache_capacity
 
 - 单位：字节
-- 默认值：`536870912`，相当于 512 MB
+- 默认值：`0`，表示禁用内存缓存
 - 描述：内存中允许缓存的元数据的最大大小。
 
 ##### iceberg_metadata_memory_cache_expiration_seconds
@@ -1509,7 +1542,7 @@ StarRocks 使用最近最少使用（LRU）算法来缓存和驱逐数据。基�
 ##### iceberg_metadata_cache_max_entry_size
 
 - 单位：字节
-- 默认值：`8388608`，相当于 8 MB
+- 默认值：`0`，表示禁用元数据文件缓存
 - 描述：可以缓存的文件的最大大小。超过此参数值的文件无法缓存。如果查询请求这些文件，StarRocks 将从远端存储中检索它们。
 
 ##### enable_background_refresh_connector_metadata

@@ -14,6 +14,7 @@
 
 package com.starrocks.connector.share.iceberg;
 
+import com.starrocks.connector.share.credential.AwsSseCUtil;
 import org.apache.iceberg.aws.AwsClientFactory;
 import org.apache.iceberg.aws.AwsClientProperties;
 import org.apache.iceberg.aws.AwsProperties;
@@ -70,6 +71,8 @@ import static com.starrocks.connector.share.credential.CloudConfigurationConstan
 import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_REGION;
 import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_SECRET_KEY;
 import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_SESSION_TOKEN;
+import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_SSE_TYPE;
+import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_SSE_TYPE_SSE_C;
 import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_STS_ENDPOINT;
 import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_STS_REGION;
 import static com.starrocks.connector.share.credential.CloudConfigurationConstants.AWS_S3_USE_AWS_SDK_DEFAULT_BEHAVIOR;
@@ -95,6 +98,7 @@ public class IcebergAwsClientFactory implements AwsClientFactory {
     private String s3Region;
     private String s3Endpoint;
     private boolean s3EnablePathStyleAccess;
+    private boolean s3UseSseC;
     private boolean glueUseAWSSDKDefaultBehavior;
     private boolean glueUseInstanceProfile;
     private boolean glueUseWebIdentityProfile;
@@ -130,6 +134,8 @@ public class IcebergAwsClientFactory implements AwsClientFactory {
         s3Endpoint = properties.getOrDefault(AWS_S3_ENDPOINT, "");
         s3EnablePathStyleAccess =
                 Boolean.parseBoolean(properties.getOrDefault(AWS_S3_ENABLE_PATH_STYLE_ACCESS, "false"));
+        s3UseSseC = S3FileIOProperties.SSE_TYPE_CUSTOM.equalsIgnoreCase(
+                properties.getOrDefault(S3FileIOProperties.SSE_TYPE, "").trim());
 
         glueUseAWSSDKDefaultBehavior = Boolean.parseBoolean(
                 properties.getOrDefault(AWS_GLUE_USE_AWS_SDK_DEFAULT_BEHAVIOR, "false"));
@@ -179,8 +185,16 @@ public class IcebergAwsClientFactory implements AwsClientFactory {
                 .build();
     }
 
+    // Not in initialize(): ResolvingFileIO answers an IllegalArgumentException from there with HadoopFileIO.
+    private void validateSseCTls() {
+        if (s3UseSseC) {
+            AwsSseCUtil.validateSseCTls(Map.of(AWS_S3_SSE_TYPE, AWS_S3_SSE_TYPE_SSE_C, AWS_S3_ENDPOINT, s3Endpoint));
+        }
+    }
+
     @Override
     public S3Client s3() {
+        validateSseCTls();
         AwsCredentialsProvider baseAWSCredentialsProvider =
                 getBaseAWSCredentialsProvider(s3UseAWSSDKDefaultBehavior, s3UseInstanceProfile, s3UseWebIdentityProfile,
                         s3AccessKey, s3SecretKey, s3SessionToken);
@@ -210,6 +224,7 @@ public class IcebergAwsClientFactory implements AwsClientFactory {
 
     @Override
     public S3AsyncClient s3Async() {
+        validateSseCTls();
         AwsCredentialsProvider baseAWSCredentialsProvider =
                 getBaseAWSCredentialsProvider(s3UseAWSSDKDefaultBehavior, s3UseInstanceProfile, s3UseWebIdentityProfile,
                         s3AccessKey, s3SecretKey, s3SessionToken);

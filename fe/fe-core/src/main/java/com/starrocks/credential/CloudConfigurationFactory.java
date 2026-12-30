@@ -18,6 +18,7 @@ import com.google.common.collect.ImmutableList;
 import com.starrocks.common.StarRocksException;
 import com.starrocks.connector.share.credential.CloudConfigurationConstants;
 import com.starrocks.credential.aliyun.AliyunCloudConfigurationProvider;
+import com.starrocks.credential.aws.AwsCloudConfiguration;
 import com.starrocks.credential.aws.AwsCloudConfigurationProvider;
 import com.starrocks.credential.aws.AwsCloudCredential;
 import com.starrocks.credential.azure.AzureCloudConfigurationProvider;
@@ -134,7 +135,68 @@ public class CloudConfigurationFactory {
                 copiedProperties.put(CloudConfigurationConstants.AWS_S3_ENABLE_PATH_STYLE_ACCESS, enablePathStyle);
             }
         }
-        return buildCloudConfigurationForStorage(copiedProperties);
+        copySseCProperties(properties, copiedProperties);
+        try {
+            return buildCloudConfigurationForStorage(copiedProperties);
+        } catch (IllegalArgumentException e) {
+            if (!isNativeCustomSseType(properties.get(S3FileIOProperties.SSE_TYPE))) {
+                throw e;
+            }
+            throw invalidTableSseC(e);
+        }
+    }
+
+    private static IllegalArgumentException invalidTableSseC(IllegalArgumentException cause) {
+        return new IllegalArgumentException(
+                "Invalid SSE-C settings in the table's s3.sse.* properties: " + cause.getMessage(), cause);
+    }
+
+    // s3.sse.type, which the FE's S3FileIO follows, takes precedence over aws.s3.sse.*, so BE uses the same key.
+    private static void copySseCProperties(Map<String, String> source, Map<String, String> target) {
+        String nativeType = source.get(S3FileIOProperties.SSE_TYPE);
+        if (isNativeCustomSseType(nativeType)) {
+            target.put(CloudConfigurationConstants.AWS_S3_SSE_TYPE,
+                    CloudConfigurationConstants.AWS_S3_SSE_TYPE_SSE_C);
+            putIfPresent(source, S3FileIOProperties.SSE_KEY,
+                    target, CloudConfigurationConstants.AWS_S3_SSE_KEY);
+            putIfPresent(source, S3FileIOProperties.SSE_MD5,
+                    target, CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5);
+        } else if (nativeType == null && source.get(CloudConfigurationConstants.AWS_S3_SSE_TYPE) != null) {
+            target.put(CloudConfigurationConstants.AWS_S3_SSE_TYPE,
+                    source.get(CloudConfigurationConstants.AWS_S3_SSE_TYPE));
+            putIfPresent(source, CloudConfigurationConstants.AWS_S3_SSE_KEY,
+                    target, CloudConfigurationConstants.AWS_S3_SSE_KEY);
+            putIfPresent(source, CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5,
+                    target, CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5);
+        }
+    }
+
+    // The FE reads a table with the s3.sse.* of its FileIO, so when those are set BE takes SSE-C from them only.
+    public static CloudConfiguration withTableSseC(CloudConfiguration configuration,
+                                                   Map<String, String> tableProperties) {
+        if (!tableProperties.containsKey(S3FileIOProperties.SSE_TYPE)
+                || !(configuration instanceof AwsCloudConfiguration)) {
+            return configuration;
+        }
+        Map<String, String> sseProperties = new HashMap<>();
+        copySseCProperties(tableProperties, sseProperties);
+        try {
+            return ((AwsCloudConfiguration) configuration).withSseC(sseProperties);
+        } catch (IllegalArgumentException e) {
+            throw invalidTableSseC(e);
+        }
+    }
+
+    public static boolean isNativeCustomSseType(String sseType) {
+        return sseType != null && S3FileIOProperties.SSE_TYPE_CUSTOM.equalsIgnoreCase(sseType.trim());
+    }
+
+    private static void putIfPresent(Map<String, String> source, String sourceKey,
+            Map<String, String> target, String targetKey) {
+        String value = source.get(sourceKey);
+        if (value != null) {
+            target.put(targetKey, value);
+        }
     }
 
     public static CloudConfiguration buildCloudConfigurationForAzureVendedCredentials(Map<String, String> properties,
@@ -154,8 +216,10 @@ public class CloudConfigurationFactory {
                     copiedProperties.put(CloudConfigurationConstants.AZURE_BLOB_SAS_TOKEN, entry.getValue());
                     break;
                 } catch (StarRocksException e) {
-                    String errorMessage = String.format("Failed to parse azure blob file for path: %s, properties: %s", path,
-                            properties);
+                    Map<String, String> maskedProperties = new HashMap<>(properties);
+                    CredentialUtil.maskCredential(maskedProperties);
+                    String errorMessage = String.format("Failed to parse azure blob file for path: %s, properties: %s",
+                            path, maskedProperties);
                     LOG.error(errorMessage, e);
                 }
             }

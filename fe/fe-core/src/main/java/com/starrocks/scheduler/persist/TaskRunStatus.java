@@ -23,6 +23,7 @@ import com.starrocks.cluster.ClusterNamespace;
 import com.starrocks.common.Config;
 import com.starrocks.common.io.Writable;
 import com.starrocks.common.util.PropertyAnalyzer;
+import com.starrocks.common.util.SqlCredentialRedactor;
 import com.starrocks.persist.gson.GsonUtils;
 import com.starrocks.scheduler.Constants;
 import com.starrocks.scheduler.TaskRun;
@@ -487,8 +488,8 @@ public class TaskRunStatus implements Writable {
                 ", state=" + state +
                 ", progress=" + progress + "%" +
                 ", dbName='" + getDbName() + '\'' +
-                ", definition='" + definition + '\'' +
-                ", postRun='" + postRun + '\'' +
+                ", definition='" + SqlCredentialRedactor.redact(definition) + '\'' +
+                ", postRun='" + SqlCredentialRedactor.redact(postRun) + '\'' +
                 ", user='" + user + '\'' +
                 ", errorCode=" + errorCode +
                 ", errorMessage='" + errorMessage + '\'' +

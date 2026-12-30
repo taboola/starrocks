@@ -21,17 +21,21 @@ import com.starrocks.authorization.PrivilegeType;
 import com.starrocks.catalog.Database;
 import com.starrocks.catalog.Table;
 import com.starrocks.common.Config;
+import com.starrocks.common.DdlException;
+import com.starrocks.common.ExceptionChecker;
 import com.starrocks.common.FeConstants;
 import com.starrocks.common.InternalErrorCode;
 import com.starrocks.common.Pair;
 import com.starrocks.common.StarRocksException;
 import com.starrocks.common.Status;
 import com.starrocks.common.jmockit.Deencapsulation;
+import com.starrocks.common.profile.Tracers;
 import com.starrocks.common.util.ProfileKeyDictionary;
 import com.starrocks.common.util.ProfileManager;
 import com.starrocks.common.util.ProfilingExecPlan;
 import com.starrocks.common.util.RuntimeProfile;
 import com.starrocks.common.util.UUIDUtil;
+import com.starrocks.load.DeleteMgr;
 import com.starrocks.metric.MetricRepo;
 import com.starrocks.metric.WarehouseMetricMgr;
 import com.starrocks.mysql.MysqlSerializer;
@@ -55,6 +59,8 @@ import com.starrocks.sql.StatementPlanner;
 import com.starrocks.sql.analyzer.Analyzer;
 import com.starrocks.sql.analyzer.AnalyzerUtils;
 import com.starrocks.sql.analyzer.Authorizer;
+import com.starrocks.sql.ast.DeleteStmt;
+import com.starrocks.sql.ast.DmlStmt;
 import com.starrocks.sql.ast.InsertStmt;
 import com.starrocks.sql.ast.OriginStatement;
 import com.starrocks.sql.ast.ShowFrontendsStmt;
@@ -455,6 +461,36 @@ public class StmtExecutorTest {
         } finally {
             Config.enable_collect_query_detail_info = oldCollect;
         }
+    }
+
+    // An error message can quote a secret, so a statement that carries one keeps only the error code.
+    @Test
+    public void testAddFinishedQueryDetailKeepsNoErrorMessageOfAStatementWithSecret() {
+        boolean oldCollect = Config.enable_collect_query_detail_info;
+        Config.enable_collect_query_detail_info = true;
+        try {
+            Assertions.assertEquals("ANALYSIS_ERR", errorMessageInQueryDetail(
+                    "SELECT * FROM FILES(\"path\"=\"s3://bucket/a\", \"aws.s3.secret_key\"=\"DETAIL_SECRET\")"));
+            Assertions.assertEquals("failed on DETAIL_SECRET", errorMessageInQueryDetail(
+                    "SELECT * FROM events WHERE 'password' = event_type AND tenant_id = 42"));
+        } finally {
+            Config.enable_collect_query_detail_info = oldCollect;
+        }
+    }
+
+    private static String errorMessageInQueryDetail(String sql) {
+        ConnectContext ctx = UtFrameUtils.createDefaultCtx();
+        ConnectContext.threadLocalInfo.set(ctx);
+        UUID queryId = UUIDUtil.genUUID();
+        ctx.setQueryId(queryId);
+        ctx.setExecutionId(UUIDUtil.toTUniqueId(queryId));
+        StatementBase stmt = SqlParser.parseSingleStatement(sql, SqlModeHelper.MODE_DEFAULT);
+        StmtExecutor executor = new StmtExecutor(ctx, stmt);
+        executor.addRunningQueryDetail(stmt);
+        ctx.getState().setError("failed on DETAIL_SECRET");
+        ctx.getState().setErrType(QueryState.ErrType.ANALYSIS_ERR);
+        executor.addFinishedQueryDetail();
+        return ctx.getQueryDetail().getErrorMessage();
     }
 
     @Test
@@ -1750,5 +1786,178 @@ public class StmtExecutorTest {
         } finally {
             Config.max_query_retry_time = oldRetryTime;
         }
+    }
+
+    private static final String SECRET = "Zq7Xw9Kv3Jm5Ry1D";
+    private static final String CREATE_CATALOG = "CREATE EXTERNAL CATALOG c PROPERTIES (\"type\" = \"hive\", "
+            + "\"aws.s3.secret_key\" = \"" + SECRET + "\")";
+
+    private static StmtExecutor executorOf(String sql) {
+        ConnectContext ctx = UtFrameUtils.createDefaultCtx();
+        ctx.setQueryId(UUIDUtil.genUUID());
+        ctx.setExecutionId(UUIDUtil.toTUniqueId(ctx.getQueryId()));
+        return new StmtExecutor(ctx, SqlParser.parse(sql, ctx.getSessionVariable()).get(0));
+    }
+
+    private static void assertLoggedWithoutSecret(String line, Exception failure, ExceptionChecker.ThrowingRunnable body)
+            throws Throwable {
+        String logs = StatementCredentialMaskingTest.captureLogsWithTraces(body, StmtExecutor.class);
+        Assertions.assertTrue(logs.contains(line), logs);
+        Assertions.assertFalse(logs.contains("bad " + SECRET), logs);
+        // Shows that the failure of the test is the one that was logged
+        Assertions.assertTrue(logs.contains(failure.getClass().getName()), logs);
+    }
+
+    // The logged statement is masked already, so the decision needs the original one.
+    @Test
+    public void testDdlFailureLogsHaveNoSecret() throws Throwable {
+        for (Exception failure : List.of(new QueryStateException(MysqlStateType.ERR, "bad " + SECRET),
+                new IllegalStateException("bad " + SECRET))) {
+            new MockUp<DDLStmtExecutor>() {
+                @Mock
+                public ShowResultSet execute(StatementBase stmt, ConnectContext context) throws Exception {
+                    throw failure;
+                }
+            };
+            assertLoggedWithoutSecret("DDL statement (", failure,
+                    () -> Deencapsulation.invoke(executorOf(CREATE_CATALOG), "handleDdlStmt"));
+        }
+    }
+
+    @Test
+    public void testUserErrorLogHasNoSecret() throws Throwable {
+        DdlException failure = new DdlException("bad " + SECRET);
+        new MockUp<DDLStmtExecutor>() {
+            @Mock
+            public ShowResultSet execute(StatementBase stmt, ConnectContext context) throws Exception {
+                throw failure;
+            }
+        };
+        StmtExecutor executor = executorOf(CREATE_CATALOG);
+        assertLoggedWithoutSecret("execute Exception, sql: ", failure, executor::execute);
+    }
+
+    @Test
+    public void testExecutionFailureLogsHaveNoSecret() throws Throwable {
+        new MockUp<StmtExecutor>() {
+            @Mock
+            public boolean isForwardToLeader() {
+                return false;
+            }
+        };
+        for (RuntimeException failure : List.of(new IllegalStateException("bad " + SECRET),
+                new LargeInPredicateException("bad " + SECRET))) {
+            new MockUp<SetExecutor>() {
+                @Mock
+                public void execute() {
+                    throw failure;
+                }
+            };
+            StmtExecutor executor = executorOf("SET PASSWORD = PASSWORD('" + SECRET + "')");
+            if (failure instanceof LargeInPredicateException) {
+                assertLoggedWithoutSecret("LargeInPredicate optimization failed", failure,
+                        () -> Assertions.assertThrows(LargeInPredicateException.class, executor::execute));
+            } else {
+                assertLoggedWithoutSecret("execute Exception, sql: ", failure, executor::execute);
+            }
+        }
+    }
+
+    private static final String QUERY_WITH_SECRET = "SELECT * FROM FILES(\"path\" = \"s3://bucket/data.parquet\", "
+            + "\"aws.s3.secret_key\" = \"" + SECRET + "\")";
+
+    @Test
+    public void testPlanningFailureLogsHaveNoSecret() throws Throwable {
+        StarRocksPlannerException failure = new StarRocksPlannerException(ErrorType.INTERNAL_ERROR, "bad " + SECRET);
+        new MockUp<StatementPlanner>() {
+            @Mock
+            public ExecPlan plan(StatementBase stmt, ConnectContext session) {
+                throw failure;
+            }
+        };
+        new MockUp<StmtExecutor>() {
+            @Mock
+            public boolean isForwardToLeader() {
+                return false;
+            }
+        };
+        new MockUp<Tracers>() {
+            @Mock
+            public String printScopeTimer() {
+                return "trace";
+            }
+        };
+        boolean dumpTrace = Config.enable_dump_optimizer_trace_on_error;
+        try {
+            for (boolean enabled : new boolean[] {false, true}) {
+                Config.enable_dump_optimizer_trace_on_error = enabled;
+                for (String line : List.of("Planner error: ", "Generate exec plan failed for explain stmt",
+                        enabled ? "Generate exec plan failed, dump optimizer trace" : "Generate exec plan failed. Planner")) {
+                    assertLoggedWithoutSecret(line, failure,
+                            () -> executorOf("TRACE TIMES " + QUERY_WITH_SECRET).execute());
+                }
+            }
+        } finally {
+            Config.enable_dump_optimizer_trace_on_error = dumpTrace;
+        }
+    }
+
+    @Test
+    public void testDmlFailureLogHasNoSecret() throws Throwable {
+        IllegalStateException failure = new IllegalStateException("bad " + SECRET);
+        new MockUp<StmtExecutor>() {
+            @Mock
+            public void handleDMLStmt(ExecPlan execPlan, DmlStmt stmt) {
+                throw failure;
+            }
+        };
+        StmtExecutor executor = executorOf("INSERT INTO t " + QUERY_WITH_SECRET);
+        assertLoggedWithoutSecret("DML statement(", failure, () -> Assertions.assertThrows(IllegalStateException.class,
+                () -> executor.handleDMLStmtWithProfile(null, (DmlStmt) executor.getParsedStmt())));
+    }
+
+    @Test
+    public void testDeleteFailureLogHasNoSecret() throws Throwable {
+        QueryStateException failure = new QueryStateException(MysqlStateType.ERR, "bad " + SECRET);
+        new MockUp<DeleteMgr>() {
+            @Mock
+            public void process(DeleteStmt stmt) throws QueryStateException {
+                throw failure;
+            }
+        };
+        StmtExecutor executor = executorOf("DELETE FROM t WHERE k IN (" + QUERY_WITH_SECRET + ")");
+        assertLoggedWithoutSecret("DDL statement(", failure,
+                () -> executor.handleDMLStmt(null, (DmlStmt) executor.getParsedStmt()));
+    }
+
+    @Test
+    public void testInsertFailureLogHasNoSecret() throws Throwable {
+        MetricRepo.init();
+        Table targetTable = new Table(Table.TableType.TABLE_FUNCTION);
+        new MockUp<InsertStmt>() {
+            @Mock
+            public Table getTargetTable() {
+                return targetTable;
+            }
+        };
+        new MockUp<MetadataMgr>() {
+            @Mock
+            public Database getDb(ConnectContext context, String catalogName, String dbName) {
+                return new Database(10001L, "test_files_db");
+            }
+        };
+        IllegalStateException failure = new IllegalStateException("bad " + SECRET);
+        new MockUp<DefaultCoordinator.Factory>() {
+            @Mock
+            public DefaultCoordinator createInsertScheduler(ConnectContext context, List<PlanFragment> fragments,
+                                                            List<ScanNode> scanNodes,
+                                                            TDescriptorTable descTable, ExecPlan plan) {
+                throw failure;
+            }
+        };
+        StmtExecutor executor = executorOf("INSERT INTO t0 " + QUERY_WITH_SECRET);
+        ExecPlan execPlan = buildMinimalExecPlan(1);
+        assertLoggedWithoutSecret("failed to handle stmt [", failure, () -> Assertions.assertThrows(Exception.class,
+                () -> executor.handleDMLStmt(execPlan, (DmlStmt) executor.getParsedStmt())));
     }
 }

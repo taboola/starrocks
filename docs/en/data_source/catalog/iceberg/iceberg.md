@@ -544,6 +544,33 @@ If you choose AWS S3 as storage for your Iceberg cluster, take one of the follow
 - Required: No
 - Description:  The secret key of your IAM user. If you use the IAM user-based authentication method to access AWS S3, you must specify this parameter.
 
+###### aws.s3.sse.type
+
+- Required: No
+- Description: The S3 Server-Side Encryption type used by the objects of the Iceberg table. Valid values: `none` (default) and `sse-c` (Server-Side Encryption with Customer-provided keys). Set this to `sse-c` to read tables whose data and metadata files are encrypted with SSE-C. SSE-C applies to read operations only, so an SSE-C catalog is read-only. The following are rejected: INSERT, CTAS, DELETE, TRUNCATE TABLE, CREATE TABLE, DROP TABLE, ALTER TABLE (including `ALTER TABLE ... EXECUTE` procedures), CREATE VIEW, ALTER VIEW, CREATE DATABASE, DROP DATABASE, and `CALL <catalog>.system.register_table`. DROP VIEW still works, as does DROP TABLE for a table whose metadata file is missing (it only removes the catalog entry). SSE-C requires a TLS connection, so `aws.s3.enable_ssl` must be `true` (the default) and `aws.s3.endpoint` must not use a plaintext `http://` scheme, also when it is set as `iceberg.catalog.aws.s3.endpoint`. SSE-C is configured per external catalog and is not supported on storage volumes. Available in this distribution's v4.1.7 build; it is not part of upstream StarRocks.
+
+###### aws.s3.sse.customer_key
+
+- Required: No
+- Description: The base64-encoded 256-bit AES key used to encrypt the objects. Required when `aws.s3.sse.type` is `sse-c`. The same key must have been used to write the objects; otherwise S3 rejects the request. This value is masked in `SHOW CREATE CATALOG`, `SHOW PROCESSLIST`, and the audit log.
+
+###### aws.s3.sse.customer_key_md5
+
+- Required: No
+- Description: The base64-encoded MD5 digest of the raw (base64-decoded) customer key, as required by S3. Optional; StarRocks computes it from `aws.s3.sse.customer_key` when omitted. A supplied value that does not match the key fails catalog creation. If you set it explicitly, an `ALTER CATALOG` that changes the key must also set this parameter to the MD5 of the new key, or to `''`.
+
+:::note
+
+- Configure SSE-C with `aws.s3.sse.*` only. A catalog that sets Iceberg's own `s3.sse.type = custom` (with or without the `iceberg.catalog.` prefix) or any `iceberg.catalog.aws.s3.sse.*` property is rejected. A catalog that already uses one of these spellings must be dropped and created again with `aws.s3.sse.*`, because `ALTER CATALOG` cannot remove the old property. Save its grants first: they do not carry over to the new catalog. `s3.sse.*` settings that a REST server sends for a table are still supported, and BE uses the same key as FE. StarRocks reads them from the `config` of the `loadTable` response; settings that the server sends only in `storage-credentials` are not used. A table for which the server sends `s3.sse.type = custom` is read-only, also in a catalog without SSE-C: writes, DELETE, TRUNCATE TABLE, ALTER TABLE and DROP TABLE are rejected on it.
+- The BE receives the customer key only together with an AWS credential configuration. An SSE-C catalog therefore needs either vended S3 credentials from the REST catalog, or an explicit `aws.s3` authentication method in the catalog, for example `aws.s3.use_aws_sdk_default_behavior = true` for the default AWS credential chain. Without one, metadata can be read, but a query that has to read the data of an Iceberg table on S3, including `EXPLAIN` of such a query, fails with an error that says what to set.
+- `aws.s3.sse.*` is parsed by the generic AWS credential loader, so SSE-C also takes effect for other S3-backed catalogs (Hive, Hudi, Delta Lake) and for `FILES()` and broker load that read the same objects. For those, reads work, but writes that use the native S3 writer fail in the BE with no FE pre-check.
+- SSE-C is applied by the native S3 reader. The `libhdfs` fallback (`fallback_to_hadoop_fs_list` including `s3://` or `s3a://`) does not send the SSE-C headers, so reads routed through it fail. Writes routed through it are not rejected, and the objects that they write are not encrypted with the customer key.
+- Scans of SSE-C data do not use Data Cache, the Parquet footer cache, Page Cache, or the Iceberg metadata file cache on FE, whatever the settings say, because the keys of these caches do not contain the customer key. Repeated scans can therefore read the same data from S3 again, and `CACHE SELECT` caches nothing for these tables.
+- Do not enable AWS SDK trace/debug logging (`aws_sdk_logging_trace_enabled`) on BE/CN nodes that read SSE-C catalogs: the SDK logs request headers, which include the customer key. The same happens on FE when `sys_log_level` is `DEBUG`, so do not use that level with SSE-C catalogs.
+- `BACKUP` of an external catalog stores its properties, including the customer key, unmasked in the backup repository. Restrict access to the repository.
+
+:::
+
 For information about how to choose an authentication method for accessing AWS S3 and how to configure an access control policy in AWS IAM Console, see [Authentication parameters for accessing AWS S3](../../../integrations/csp_auth/authenticate_to_aws_resources.md#authentication-parameters-for-accessing-aws-s3).
 
 </TabItem>
@@ -569,6 +596,12 @@ If you choose an S3-compatible storage system, such as MinIO, as storage for you
 "aws.s3.access_key" = "<iam_user_access_key>",
 "aws.s3.secret_key" = "<iam_user_secret_key>"
 ```
+
+:::note
+
+SSE-C (`aws.s3.sse.type = sse-c`) requires TLS and cannot be used with `aws.s3.enable_ssl = false`. To read SSE-C tables on MinIO or another S3-compatible system, enable TLS (`aws.s3.enable_ssl = true`).
+
+:::
 
 `StorageCredentialParams` for MinIO and other S3 compatible systems:
 
@@ -1454,7 +1487,7 @@ From v3.3.3 onwards, StarRocks supports the [periodic metadata refresh strategy]
 ##### iceberg_metadata_memory_cache_capacity
 
 - Unit: Bytes
-- Default value: `536870912`, equivalent to 512 MB
+- Default value: `0`, which disables the memory cache
 - Description: The maximum size of cached metadata allowed in memory.
 
 ##### iceberg_metadata_memory_cache_expiration_seconds
@@ -1472,7 +1505,7 @@ From v3.3.3 onwards, StarRocks supports the [periodic metadata refresh strategy]
 ##### iceberg_metadata_cache_max_entry_size
 
 - Unit: Bytes
-- Default value: `8388608`, equivalent to 8 MB
+- Default value: `0`, which disables metadata file caching
 - Description: The maximum size of a file that can be cached. Files whose size exceeds the value of this parameter cannot be cached. If a query requests these files, StarRocks retrieves them from the remote storage.
 
 ##### enable_background_refresh_connector_metadata

@@ -34,6 +34,7 @@ import com.starrocks.sql.ast.CreateUserStmt;
 import com.starrocks.sql.ast.SetUserPropertyStmt;
 import com.starrocks.sql.ast.SetUserPropertyVar;
 import com.starrocks.sql.ast.ShowProcesslistStmt;
+import com.starrocks.sql.parser.SqlParser;
 import com.starrocks.thrift.TAuthInfo;
 import com.starrocks.thrift.TListConnectionRequest;
 import com.starrocks.thrift.TListConnectionResponse;
@@ -44,6 +45,8 @@ import mockit.MockUp;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -910,4 +913,31 @@ public class ConnectionTest {
     }
 
 
+    @ParameterizedTest
+    @MethodSource("com.starrocks.qe.StatementCredentialMaskingTest#shownStatements")
+    public void testListConnectionsMasksTheStatement(String sql, String shown) throws Exception {
+        int maxConnection = Config.qe_max_connection;
+        Config.qe_max_connection = 1000;
+        ExecuteEnv.setup();
+        ConnectScheduler scheduler = ExecuteEnv.getInstance().getScheduler();
+        ConnectContext context = createConnectContextForUser("u1");
+        try {
+            context.setExecutor(new StmtExecutor(context, SqlParser.parse(sql, context.getSessionVariable()).get(0)));
+            Assertions.assertTrue(scheduler.registerConnection(context).first);
+
+            TListConnectionRequest request = new TListConnectionRequest();
+            TAuthInfo authInfo = new TAuthInfo();
+            authInfo.setCurrent_user_ident(UserIdentityUtils.toThrift(UserIdentity.ROOT));
+            request.setAuth_info(authInfo);
+            FrontendServiceImpl impl = new FrontendServiceImpl(ExecuteEnv.getInstance());
+
+            Assertions.assertEquals(shown.substring(0, Math.min(100, shown.length())),
+                    impl.listConnections(request).getConnections().get(0).getInfo());
+            request.setShow_full(true);
+            Assertions.assertEquals(shown, impl.listConnections(request).getConnections().get(0).getInfo());
+        } finally {
+            scheduler.unregisterConnection(context);
+            Config.qe_max_connection = maxConnection;
+        }
+    }
 }

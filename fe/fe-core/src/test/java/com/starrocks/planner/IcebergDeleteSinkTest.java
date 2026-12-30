@@ -59,6 +59,12 @@ public class IcebergDeleteSinkTest {
                 .thenReturn(mockCloudConfig);
         when(IcebergUtil.getVendedCloudConfiguration(isNull(), any(IcebergTable.class)))
                 .thenReturn(mockCloudConfig);
+        // The sink write path calls getVendedCloudConfigurationForWrite; the static mock stubs every
+        // IcebergUtil method to a default, so its real delegation does not run - stub it too.
+        when(IcebergUtil.getVendedCloudConfigurationForWrite(anyString(), any(IcebergTable.class)))
+                .thenReturn(mockCloudConfig);
+        when(IcebergUtil.getVendedCloudConfigurationForWrite(isNull(), any(IcebergTable.class)))
+                .thenReturn(mockCloudConfig);
     }
 
     @AfterEach
@@ -95,6 +101,18 @@ public class IcebergDeleteSinkTest {
         // Should not throw exception
         IcebergDeleteSink sink = new IcebergDeleteSink(icebergTable, desc, new SessionVariable());
         assertNotNull(sink);
+    }
+
+    @Test
+    public void testInitPropagatesWriteCredentialFailure() {
+        StarRocksConnectorException failure = new StarRocksConnectorException("write rejected");
+        when(IcebergUtil.getVendedCloudConfigurationForWrite(any(), any(IcebergTable.class))).thenThrow(failure);
+
+        IcebergTable icebergTable = mock(IcebergTable.class);
+        when(icebergTable.getNativeTable()).thenReturn(mock(org.apache.iceberg.Table.class));
+        IcebergDeleteSink sink = new IcebergDeleteSink(icebergTable,
+                new DescriptorTable().createTupleDescriptor("DeleteTuple"), new SessionVariable());
+        assertSame(failure, assertThrows(StarRocksConnectorException.class, sink::init));
     }
 
     @Test

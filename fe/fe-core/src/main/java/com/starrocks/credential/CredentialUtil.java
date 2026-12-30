@@ -32,11 +32,20 @@ import java.util.Map;
 public class CredentialUtil {
     public static final Logger LOG = LogManager.getLogger(CredentialUtil.class);
 
-
     public static void maskCredential(Map<String, String> properties) {
         // Mask for aws's credential
         doMask(properties, CloudConfigurationConstants.AWS_S3_ACCESS_KEY);
         doMask(properties, CloudConfigurationConstants.AWS_S3_SECRET_KEY);
+        doMask(properties, CloudConfigurationConstants.AWS_S3_SSE_KEY);
+        // The SSE-C key also appears under the Hadoop S3A and Iceberg-native S3FileIO spellings.
+        doMask(properties, "fs.s3a.encryption.key");
+        doMask(properties, "s3.sse.key");
+        doMask(properties, "iceberg.catalog.s3.sse.key");
+        doMask(properties, IcebergCatalogProperties.ICEBERG_CUSTOM_PROPERTIES_PREFIX +
+                CloudConfigurationConstants.AWS_S3_SSE_KEY);
+        // Vended session credentials under their Iceberg S3FileIO names.
+        doMask(properties, "s3.secret-access-key");
+        doMask(properties, "s3.session-token");
         doMask(properties, CloudConfigurationConstants.AWS_GLUE_ACCESS_KEY);
         doMask(properties, CloudConfigurationConstants.AWS_GLUE_SECRET_KEY);
 
@@ -85,8 +94,11 @@ public class CredentialUtil {
         // Remove for jdbc catalog's password
         properties.remove(JDBCResource.PASSWORD);
 
-        // do mask
-        properties.computeIfPresent(configKey, (key, value) -> {
+        // Native catalogs lower-case iceberg.catalog.* keys, so every spelling of a key can carry the secret.
+        properties.replaceAll((key, value) -> {
+            if (value == null || !configKey.equalsIgnoreCase(key)) {
+                return value;
+            }
             if (value.length() <= 4) {
                 return CredentialMask.LONG;
             } else {

@@ -60,6 +60,7 @@ import com.starrocks.common.ErrorReport;
 import com.starrocks.common.FeConstants;
 import com.starrocks.common.io.Writable;
 import com.starrocks.common.util.ListComparator;
+import com.starrocks.common.util.SqlCredentialRedactor;
 import com.starrocks.common.util.TimeUtils;
 import com.starrocks.common.util.UUIDUtil;
 import com.starrocks.common.util.concurrent.lock.LockType;
@@ -246,7 +247,8 @@ public class DeleteMgr implements Writable, MemoryTrackable {
             partitionNames = partitionPruneForDelete(stmt, olapTable);
 
             if (partitionNames.isEmpty()) {
-                LOG.info("The delete statement [{}] prunes all partitions", stmt.getOrigStmt().originStmt);
+                LOG.info("The delete statement [{}] prunes all partitions",
+                        SqlCredentialRedactor.redact(stmt.getOrigStmt().originStmt));
                 return null;
             }
         }

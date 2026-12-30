@@ -122,6 +122,8 @@ public class StorageVolume implements Writable, GsonPostProcessable {
         this.comment = comment;
         this.enabled = enabled;
         this.params = new HashMap<>(params);
+        // Checked first, so the user gets this error rather than a key-validation one.
+        rejectSseCForStorageVolume(params);
         Map<String, String> configurationParams = new HashMap<>(params);
         preprocessAuthenticationIfNeeded(configurationParams);
         this.cloudConfiguration = CloudConfigurationFactory.buildCloudConfigurationForStorage(configurationParams, true);
@@ -145,6 +147,26 @@ public class StorageVolume implements Writable, GsonPostProcessable {
         validateStorageVolumeConstraints();
     }
 
+    // SSE-C applies to reads only: a storage volume would accept the key and still write its data unencrypted.
+    private static final String SSE_C_NOT_ON_STORAGE_VOLUME =
+            "SSE-C ('aws.s3.sse.*') is only supported on external catalogs, not on storage volumes.";
+
+    private static boolean hasSseCConfig(Map<String, String> params) {
+        String type = params.get(CloudConfigurationConstants.AWS_S3_SSE_TYPE);
+        boolean typeSet = type != null && !type.trim().isEmpty()
+                && !CloudConfigurationConstants.AWS_S3_SSE_TYPE_NONE.equalsIgnoreCase(type.trim());
+        String key = params.get(CloudConfigurationConstants.AWS_S3_SSE_KEY);
+        String keyMd5 = params.get(CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5);
+        boolean keySet = (key != null && !key.trim().isEmpty()) || (keyMd5 != null && !keyMd5.trim().isEmpty());
+        return typeSet || keySet;
+    }
+
+    private static void rejectSseCForStorageVolume(Map<String, String> params) throws DdlException {
+        if (hasSseCConfig(params)) {
+            throw new DdlException(SSE_C_NOT_ON_STORAGE_VOLUME);
+        }
+    }
+
     private void validateStorageVolumeConstraints() throws DdlException {
         if (svt == StorageVolumeType.S3) {
             boolean enablePartitionedPrefix = Boolean.parseBoolean(
@@ -166,6 +188,9 @@ public class StorageVolume implements Writable, GsonPostProcessable {
     public void setCloudConfiguration(Map<String, String> params) {
         Map<String, String> newParams = new HashMap<>(this.params);
         newParams.putAll(params);
+        if (hasSseCConfig(newParams)) {
+            throw new SemanticException(SSE_C_NOT_ON_STORAGE_VOLUME);
+        }
         this.cloudConfiguration = CloudConfigurationFactory.buildCloudConfigurationForStorage(newParams, true);
         if (!isValidCloudConfiguration()) {
             throw new SemanticException("Storage params is not valid " + dumpMaskedParams(newParams));
@@ -274,6 +299,8 @@ public class StorageVolume implements Writable, GsonPostProcessable {
     public static void addMaskForCredential(Map<String, String> params) {
         params.computeIfPresent(CloudConfigurationConstants.AWS_S3_ACCESS_KEY, (key, value) -> CredentialMask.LONG);
         params.computeIfPresent(CloudConfigurationConstants.AWS_S3_SECRET_KEY, (key, value) -> CredentialMask.LONG);
+        // Statements are printed before SSE-C is rejected, so mask the key too.
+        params.computeIfPresent(CloudConfigurationConstants.AWS_S3_SSE_KEY, (key, value) -> CredentialMask.LONG);
         params.computeIfPresent(CloudConfigurationConstants.AZURE_BLOB_SHARED_KEY, (key, value) -> CredentialMask.LONG);
         params.computeIfPresent(CloudConfigurationConstants.AZURE_BLOB_SAS_TOKEN, (key, value) -> CredentialMask.LONG);
         params.computeIfPresent(CloudConfigurationConstants.AZURE_ADLS2_SHARED_KEY, (key, value) -> CredentialMask.LONG);

@@ -16,6 +16,7 @@ package com.starrocks.sql.optimizer;
 
 import com.starrocks.common.Pair;
 import com.starrocks.qe.ConnectContext;
+import com.starrocks.qe.StatementCredentialMaskingTest;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.sql.optimizer.dump.DumpInfo;
 import com.starrocks.sql.optimizer.dump.QueryDumper;
@@ -84,6 +85,18 @@ public class QueryDumperTest extends PlanTestBase {
             assertThat(statusAndRes.first).isEqualTo(HttpResponseStatus.BAD_REQUEST);
             assertThat(statusAndRes.second).contains("execute query failed. Getting syntax error");
         }
+    }
+
+    // The parser quotes the unquoted value in its message, where nothing marks it as a secret.
+    @Test
+    public void testDumpQueryParseErrorIsNotLoggedWithTheSecret() throws Throwable {
+        String secret = "Zq7Xw9Kv3Jm5Ry1D";
+        String logs = StatementCredentialMaskingTest.captureLogsWithTraces(() -> {
+            Pair<HttpResponseStatus, String> statusAndRes = QueryDumper.dumpQuery("default_catalog", "test",
+                    "SELECT * FROM FILES(\"aws.s3.sse.customer_key\" = " + secret + ")", false);
+            assertThat(statusAndRes.second).startsWith("execute query failed. ").contains(secret);
+        }, QueryDumper.class);
+        assertThat(logs).contains("execute query failed").doesNotContain(secret);
     }
 
     @Test

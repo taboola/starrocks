@@ -14,6 +14,7 @@
 
 package com.starrocks.sql.common;
 
+import com.starrocks.common.util.SqlCredentialRedactor;
 import com.starrocks.qe.SqlModeHelper;
 import com.starrocks.sql.ast.StatementBase;
 import com.starrocks.sql.parser.SqlParser;
@@ -45,5 +46,22 @@ public class AuditEncryptionCheckerTest {
                         "SELECT 1",
                 SqlModeHelper.MODE_DEFAULT);
         Assertions.assertTrue(AuditEncryptionChecker.needEncrypt(stmt));
+    }
+
+    @Test
+    public void testAlterCatalogNotEncryptedAndRedactorMasksAllSecrets() {
+        // ALTER CATALOG is not audit-encrypted: QueryDetail records it through SqlCredentialRedactor, which masks
+        // every credential key - the SSE-C key and the session tokens alike. Audit-encrypting it instead would
+        // route it through PrintableMap, which masks only the SSE-C key and would leak the session tokens.
+        String sql = "ALTER CATALOG ice SET (\"aws.s3.sse.customer_key\" = \"SSEKEY-SECRET\", "
+                + "\"aws.s3.session_token\" = \"SESSION-SECRET\", \"aws.glue.session_token\" = \"GLUE-SECRET\")";
+        StatementBase stmt = SqlParser.parseSingleStatement(sql, SqlModeHelper.MODE_DEFAULT);
+
+        Assertions.assertFalse(AuditEncryptionChecker.needEncrypt(stmt));
+
+        String redacted = SqlCredentialRedactor.redact(sql);
+        Assertions.assertFalse(redacted.contains("SSEKEY-SECRET"), redacted);
+        Assertions.assertFalse(redacted.contains("SESSION-SECRET"), redacted);
+        Assertions.assertFalse(redacted.contains("GLUE-SECRET"), redacted);
     }
 }

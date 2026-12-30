@@ -96,6 +96,8 @@ public class SimpleExecutor {
 
     private void executeDMLOrControl(String sql, SqlType type) {
         ConnectContext prev = ConnectContext.get();
+        // The statement to log can lack a secret that an error message still quotes.
+        String originalSql = sql;
         try {
             ConnectContext context = createConnectContext();
             StatementBase parsedStmt = SqlParser.parseOneWithStarRocksDialect(sql, context.getSessionVariable());
@@ -117,7 +119,8 @@ public class SimpleExecutor {
                 throw new StarRocksException(context.getState().getErrorMessage());
             }
         } catch (Exception e) {
-            LOG.error(name + " execute SQL {} failed: {}", SqlCredentialRedactor.redact(sql), e.getMessage(), e);
+            Throwable logged = SqlCredentialRedactor.redactException(originalSql, e);
+            LOG.error(name + " execute SQL {} failed: {}", SqlCredentialRedactor.redact(sql), logged.getMessage(), logged);
             throw new SemanticException(String.format(name + " execute sql failed: %s", e.getMessage()), e);
         } finally {
             ConnectContext.remove();
@@ -222,6 +225,7 @@ public class SimpleExecutor {
     }
 
     public List<TResultBatch> executeDQL(String sql, ConnectContext context) {
+        String originalSql = sql;
         try {
             StatementBase parsedStmt = SqlParser.parseOneWithStarRocksDialect(sql, context.getSessionVariable());
             sql = formatSQL(sql, parsedStmt);
@@ -239,12 +243,14 @@ public class SimpleExecutor {
             }
             return sqlResult.first;
         } catch (Exception e) {
-            LOG.error(name + " execute SQL failed {}", SqlCredentialRedactor.redact(sql), e);
+            LOG.error(name + " execute SQL failed {}", SqlCredentialRedactor.redact(sql),
+                    SqlCredentialRedactor.redactException(originalSql, e));
             throw new SemanticException(name + "execute sql failed: " + SqlCredentialRedactor.redact(sql), e);
         }
     }
 
     public void executeDDL(String sql) {
+        String originalSql = sql;
         try {
             ConnectContext context = createConnectContext();
 
@@ -256,7 +262,8 @@ public class SimpleExecutor {
             }
             AuditLog.getInternalAudit().info("{} execute DDL | DDL {}", name, SqlCredentialRedactor.redact(sql));
         } catch (Exception e) {
-            LOG.error(name + "execute DDL error: {}", SqlCredentialRedactor.redact(sql), e);
+            LOG.error(name + "execute DDL error: {}", SqlCredentialRedactor.redact(sql),
+                    SqlCredentialRedactor.redactException(originalSql, e));
             throw new RuntimeException(e);
         } finally {
             ConnectContext.remove();

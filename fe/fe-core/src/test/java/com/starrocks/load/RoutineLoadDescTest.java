@@ -16,11 +16,36 @@
 package com.starrocks.load;
 
 import com.starrocks.persist.OriginStatementInfo;
+import com.starrocks.qe.StatementCredentialMaskingTest;
 import com.starrocks.sql.ast.CreateRoutineLoadStmt;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 public class RoutineLoadDescTest {
+    @Test
+    public void testParseErrorLogIsMasked() throws Throwable {
+        List<String> messages = StatementCredentialMaskingTest.captureLogs(() -> Assertions.assertNull(
+                CreateRoutineLoadStmt.getLoadDesc(new OriginStatementInfo("CREATE ROUTINE LOAD job ON tbl FROM KAFKA "
+                        + "(\"property.sasl.password\" = \"Zq7Xw9Kv3Jm5Ry1D\") oops", 0), null)),
+                CreateRoutineLoadStmt.class);
+        Assertions.assertEquals(List.of("error happens when parsing create/alter routine load stmt: "
+                + "CREATE ROUTINE LOAD job ON tbl FROM KAFKA (\"property.sasl.password\" = ***) oops"), messages);
+    }
+
+    // The parser quotes the unquoted value in its message, where nothing marks it as a secret.
+    @Test
+    public void testParseErrorIsNotLoggedWithTheSecret() throws Throwable {
+        String secret = "Zq7Xw9Kv3Jm5Ry1D";
+        String logs = StatementCredentialMaskingTest.captureLogsWithTraces(() -> Assertions.assertNull(
+                CreateRoutineLoadStmt.getLoadDesc(new OriginStatementInfo("CREATE ROUTINE LOAD job ON tbl FROM KAFKA "
+                        + "(\"property.sasl.password\" = " + secret + ")", 0), null)),
+                CreateRoutineLoadStmt.class);
+        Assertions.assertTrue(logs.contains("\"property.sasl.password\" = ***"), logs);
+        Assertions.assertFalse(logs.contains(secret), logs);
+    }
+
     @Test
     public void testToSql() throws Exception {
         RoutineLoadDesc originLoad = CreateRoutineLoadStmt.getLoadDesc(new OriginStatementInfo("CREATE ROUTINE LOAD job ON tbl " +

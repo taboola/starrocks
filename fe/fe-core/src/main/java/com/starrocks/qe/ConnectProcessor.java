@@ -383,7 +383,7 @@ public class ConnectProcessor {
         if (Strings.isNullOrEmpty(errorMessage) || !Config.enable_audit_sql) {
             return "";
         }
-        if (origStmt != null && !origStmt.equals(SqlCredentialRedactor.redact(origStmt))) {
+        if (SqlCredentialRedactor.carriesSecret(origStmt)) {
             return "";
         }
         return errorMessage;
@@ -393,7 +393,6 @@ public class ConnectProcessor {
         if (!Config.enable_audit_sql) {
             return "?";
         }
-        boolean needEncrypt = AuditEncryptionChecker.needEncrypt(parsedStmt);
         if (parsedStmt == null) {
             // invalid sql, record the original statement to avoid audit log can't replay
             // but redact sensitive credentials first
@@ -407,7 +406,6 @@ public class ConnectProcessor {
             // Some information like username, password in the stmt should not be printed.
             return AstToSQLBuilder.toSQL(parsedStmt, FormatOptions.allEnable()
                             .setColumnSimplifyTableName(false)
-                            .setHideCredential(needEncrypt)
                             .setEnableDigest(Config.enable_sql_desensitize_in_log))
                     .orElse("this is a desensitized sql");
         } else {
@@ -508,14 +506,15 @@ public class ConnectProcessor {
                 return;
             }
         } catch (AnalysisException e) {
-            LOG.warn("Failed to parse SQL: " + SqlCredentialRedactor.redact(originStmt) + ", because.", e);
+            LOG.warn("Failed to parse SQL: " + SqlCredentialRedactor.redact(originStmt) + ", because.",
+                    SqlCredentialRedactor.redactException(originStmt, e));
             ctx.getState().setError(e.getMessage());
             ctx.getState().setErrType(QueryState.ErrType.ANALYSIS_ERR);
         } catch (Throwable e) {
             // Catch all throwable.
             // If reach here, maybe StarRocks bug.
             LOG.warn("Process one query failed. SQL: " + SqlCredentialRedactor.redact(originStmt) +
-                    ", because unknown reason: ", e);
+                    ", because unknown reason: ", SqlCredentialRedactor.redactException(originStmt, e));
             ctx.getState().setError(e.getMessage());
             ctx.getState().setErrType(QueryState.ErrType.INTERNAL_ERR);
         } finally {
@@ -595,7 +594,8 @@ public class ConnectProcessor {
         ctx.setQueryId(UUIDUtil.genUUID());
         ctx.setExecutionId(UUIDUtil.toTUniqueId(ctx.getQueryId()));
         if (Config.enable_print_sql) {
-            LOG.info("Begin to execute sql, type: query, query id:{}, sql:{}", ctx.getQueryId(), originStmt);
+            LOG.info("Begin to execute sql, type: query, query id:{}, sql:{}", ctx.getQueryId(),
+                    SqlCredentialRedactor.redact(originStmt));
         }
         List<StatementBase> stmts;
         try (Timer ignored = Tracers.watchScope(Tracers.Module.PARSER, "Parser")) {

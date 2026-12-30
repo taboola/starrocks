@@ -294,6 +294,7 @@ public class IcebergMetadata implements ConnectorMetadata {
 
     @Override
     public void createDb(ConnectContext context, String dbName, Map<String, String> properties) throws AlreadyExistsException {
+        rejectMutationIfSseC("CREATE DATABASE");
         if (dbExists(context, dbName)) {
             throw new AlreadyExistsException("Database Already Exists");
         }
@@ -303,6 +304,7 @@ public class IcebergMetadata implements ConnectorMetadata {
 
     @Override
     public void dropDb(ConnectContext context, String dbName, boolean isForceDrop) throws MetaNotFoundException {
+        rejectMutationIfSseC("DROP DATABASE");
         context.getCurrentWarehouseName();
 
         if (listTableNames(context, dbName).size() != 0) {
@@ -337,6 +339,7 @@ public class IcebergMetadata implements ConnectorMetadata {
 
     @Override
     public boolean createTable(ConnectContext context, CreateTableStmt stmt) throws DdlException {
+        rejectMutationIfSseC("CREATE TABLE");
         String dbName = stmt.getDbName();
         String tableName = stmt.getTableName();
 
@@ -361,6 +364,7 @@ public class IcebergMetadata implements ConnectorMetadata {
 
     @Override
     public void createView(ConnectContext context, CreateViewStmt stmt) throws DdlException {
+        rejectMutationIfSseC("CREATE VIEW");
         String dbName = stmt.getDbName();
         String viewName = stmt.getTable();
 
@@ -386,6 +390,7 @@ public class IcebergMetadata implements ConnectorMetadata {
 
     @Override
     public void alterView(ConnectContext context, AlterViewStmt stmt) throws StarRocksException {
+        rejectMutationIfSseC("ALTER VIEW");
         String dbName = stmt.getDbName();
         String viewName = stmt.getTable();
 
@@ -408,6 +413,8 @@ public class IcebergMetadata implements ConnectorMetadata {
 
     @Override
     public ShowResultSet alterTable(ConnectContext context, AlterTableStmt stmt) throws StarRocksException {
+        // Covers every clause, including EXECUTE procedures.
+        rejectMutationIfSseC("ALTER TABLE");
         String dbName = stmt.getDbName();
         String tableName = stmt.getTableName();
         org.apache.iceberg.Table table = icebergCatalog.getTable(context, dbName, tableName);
@@ -423,6 +430,7 @@ public class IcebergMetadata implements ConnectorMetadata {
             }
             throw new StarRocksConnectorException("Failed to load iceberg table: " + tableNameStr);
         }
+        rejectMutationIfSseC("ALTER TABLE", table);
 
         IcebergAlterTableExecutor executor = new IcebergAlterTableExecutor(stmt, table, icebergCatalog, context, hdfsEnvironment);
         ShowResultSet resultSet = executor.execute();
@@ -440,8 +448,30 @@ public class IcebergMetadata implements ConnectorMetadata {
         return resultSet;
     }
 
+    // SSE-C tables are read-only. Sinks are rejected in getVendedCloudConfigurationForWrite, other mutations here.
+    // getCatalogProperties() includes what a REST server sent in /v1/config.
+    private void rejectMutationIfSseC(String operation) {
+        if ((catalogProperties != null && IcebergUtil.catalogPropertiesRequestSseC(catalogProperties.getProperties()))
+                || IcebergUtil.catalogPropertiesRequestSseC(getCatalogProperties())) {
+            throw sseCMutationError(operation);
+        }
+    }
+
+    // A REST server can ask for SSE-C for one table only, in the table's FileIO properties.
+    private void rejectMutationIfSseC(String operation, org.apache.iceberg.Table table) {
+        if (IcebergUtil.catalogPropertiesRequestSseC(IcebergUtil.fileIoProperties(table))) {
+            throw sseCMutationError(operation);
+        }
+    }
+
+    private static StarRocksConnectorException sseCMutationError(String operation) {
+        return new StarRocksConnectorException(
+                "%s is not supported on SSE-C encrypted Iceberg tables; SSE-C applies to reads only.", operation);
+    }
+
     @Override
     public void truncateTable(TruncateTableStmt truncateTableStmt, ConnectContext context) {
+        rejectMutationIfSseC("TRUNCATE TABLE");
         String dbName = truncateTableStmt.getDbName();
         String tableName = truncateTableStmt.getTblName();
         org.apache.iceberg.Table table = icebergCatalog.getTable(context, dbName, tableName);
@@ -450,6 +480,7 @@ public class IcebergMetadata implements ConnectorMetadata {
             throw new StarRocksConnectorException(
                     "Failed to load iceberg table: " + truncateTableStmt.getTblRef().toString());
         }
+        rejectMutationIfSseC("TRUNCATE TABLE", table);
 
         if (truncateTableStmt instanceof TruncateTablePartitionStmt) {
             throw new StarRocksConnectorException("Iceberg table partition truncate is not supported: %s.%s",
@@ -609,8 +640,10 @@ public class IcebergMetadata implements ConnectorMetadata {
      */
     @Override
     public void executeMetadataDelete(Table table, ScalarOperator predicate, ConnectContext context) {
+        rejectMutationIfSseC("DELETE");
         IcebergTable icebergTable = (IcebergTable) table;
         org.apache.iceberg.Table nativeTbl = icebergTable.getNativeTable();
+        rejectMutationIfSseC("DELETE", nativeTbl);
         String dbName = icebergTable.getCatalogDBName();
         String tableName = icebergTable.getCatalogTableName();
 
@@ -783,6 +816,12 @@ public class IcebergMetadata implements ConnectorMetadata {
             return;
         }
 
+        // Checked here so that DROP VIEW, IF EXISTS on a missing table and the missing-metadata cleanup still work.
+        // A CREATE TABLE AS SELECT whose insert failed must still drop the table that it created.
+        if (!context.isCTAS()) {
+            rejectMutationIfSseC("DROP TABLE");
+            rejectMutationIfSseC("DROP TABLE", ((IcebergTable) icebergTable).getNativeTable());
+        }
         icebergCatalog.dropTable(context, stmt.getDbName(), stmt.getTableName(), stmt.isForceDrop());
         tables.remove(TableIdentifier.of(stmt.getDbName(), stmt.getTableName()));
         StatisticUtils.dropStatisticsAfterDropTable(icebergTable);
@@ -3169,6 +3208,7 @@ public class IcebergMetadata implements ConnectorMetadata {
         if (procedure == null) {
             throw new StarRocksConnectorException("No such iceberg procedure: %s", procedureName);
         }
+        rejectMutationIfSseC("CALL " + procedure.getDatabaseName() + "." + procedure.getProcedureName());
         return procedure;
     }
 

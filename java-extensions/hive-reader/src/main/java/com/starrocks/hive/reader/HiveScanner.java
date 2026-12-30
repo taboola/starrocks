@@ -115,7 +115,10 @@ public class HiveScanner extends ConnectorScanner {
             if (kv.getKey().startsWith(SERDE_PROPERTY_PREFIX)) {
                 this.serdeProperties.put(kv.getKey().substring(SERDE_PROPERTY_PREFIX.length()), kv.getValue());
             }
-            LOG.debug("key = " + kv.getKey() + ", value = " + kv.getValue());
+            // The cloud properties hold keys.
+            if (!"fs_options_props".equals(kv.getKey())) {
+                LOG.debug("key = " + kv.getKey() + ", value = " + kv.getValue());
+            }
         }
         this.timeZone = params.get("time_zone");
     }

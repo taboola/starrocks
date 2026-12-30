@@ -15,9 +15,11 @@
 package com.starrocks.catalog;
 
 import com.starrocks.common.Config;
+import com.starrocks.common.StarRocksException;
 import com.starrocks.qe.ConnectContext;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.sql.ast.CreateDbStmt;
+import com.starrocks.sql.common.StarRocksPlannerException;
 import com.starrocks.system.Backend;
 import com.starrocks.utframe.StarRocksAssert;
 import com.starrocks.utframe.StarRocksTestBase;
@@ -26,7 +28,11 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
+
+import static com.starrocks.qe.StatementCredentialMaskingTest.KEY;
+import static com.starrocks.qe.StatementCredentialMaskingTest.captureLogsWithTraces;
 
 public class CreateViewTest extends StarRocksTestBase  {
     private static ConnectContext connectContext;
@@ -194,5 +200,26 @@ public class CreateViewTest extends StarRocksTestBase  {
         Assertions.assertEquals(1, result.size());
         String createViewSql = result.get(0).get(1);
         Assertions.assertTrue(createViewSql.contains("-- This is a comment from user"));
+    }
+
+    @Test
+    public void testViewDefinitionThatDoesNotParseIsMasked() throws Throwable {
+        View view = new View(1L, "v", new ArrayList<>());
+        view.setInlineViewDefWithSqlMode("SELECT 'aws.s3.sse.customer_key' = '" + KEY + "' FROM", 0L);
+
+        String logs = captureLogsWithTraces(
+                () -> Assertions.assertThrows(StarRocksPlannerException.class, view::getQueryStatement), GlobalStateMgr.class);
+        Assertions.assertTrue(logs.contains("stmt is SELECT 'aws.s3.sse.customer_key' = *** FROM"), logs);
+        Assertions.assertFalse(logs.contains(KEY.substring(0, 8)) || logs.contains("Detail message"), logs);
+
+        // The parser error quotes the string that follows.
+        logs = captureLogsWithTraces(() -> {
+            StarRocksException error = Assertions.assertThrows(StarRocksException.class,
+                    () -> view.checkInlineViewDef(view.getInlineViewDef() + " t LIMIT 'unexpected'", 0L));
+            Assertions.assertTrue(error.getMessage().contains("'aws.s3.sse.customer_key' = ***"), error.getMessage());
+            Assertions.assertFalse(error.getMessage().contains(KEY.substring(0, 8)), error.getMessage());
+        }, GlobalStateMgr.class);
+        Assertions.assertTrue(logs.contains("view-definition: SELECT 'aws.s3.sse.customer_key' = *** FROM"), logs);
+        Assertions.assertFalse(logs.contains(KEY.substring(0, 8)) || logs.contains("Detail message"), logs);
     }
 }

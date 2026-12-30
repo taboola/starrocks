@@ -81,6 +81,45 @@ public class CredentialUtilTest {
     }
 
     @Test
+    public void testMaskSseCCustomerKey() {
+        Map<String, String> properties = new HashMap<>();
+        properties.put(CloudConfigurationConstants.AWS_S3_SSE_KEY, "0123456789abcdef0123456789abcdef");
+        // The MD5 is a digest, not the key, so it is intentionally not masked.
+        properties.put(CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5, "abcdefgh");
+        CredentialUtil.maskCredential(properties);
+        Assertions.assertEquals("01******ef", properties.get(CloudConfigurationConstants.AWS_S3_SSE_KEY));
+        Assertions.assertEquals("abcdefgh", properties.get(CloudConfigurationConstants.AWS_S3_SSE_KEY_MD5));
+    }
+
+    @Test
+    public void testMaskEveryCaseVariantOfSseKey() {
+        Map<String, String> properties = new HashMap<>();
+        properties.put("iceberg.catalog.s3.sse.key", "lowercase-variant-value");
+        properties.put("iceberg.catalog.S3.SSE.KEY", "mixedcase-variant-value");
+        CredentialUtil.maskCredential(properties);
+        Assertions.assertFalse(properties.get("iceberg.catalog.s3.sse.key").contains("lowercase-variant"));
+        Assertions.assertFalse(properties.get("iceberg.catalog.S3.SSE.KEY").contains("mixedcase-variant"));
+    }
+
+    @Test
+    public void testMaskPrefixedAwsSseCustomerKey() {
+        Map<String, String> properties = new HashMap<>();
+        properties.put("iceberg.catalog.aws.s3.sse.customer_key", "0123456789abcdef0123456789abcdef");
+        CredentialUtil.maskCredential(properties);
+        Assertions.assertEquals("01******ef", properties.get("iceberg.catalog.aws.s3.sse.customer_key"));
+    }
+
+    @Test
+    public void testMaskS3FileIOSessionCredentials() {
+        Map<String, String> properties = new HashMap<>();
+        properties.put("s3.secret-access-key", "fake-secret-value");
+        properties.put("s3.session-token", "fake-token-value");
+        CredentialUtil.maskCredential(properties);
+        Assertions.assertEquals("fa******ue", properties.get("s3.secret-access-key"));
+        Assertions.assertEquals("fa******ue", properties.get("s3.session-token"));
+    }
+
+    @Test
     public void testMaskIcebergRestCatalogCredential() {
         Map<String, String> properties = new HashMap<>();
         String key = IcebergCatalogProperties.ICEBERG_CUSTOM_PROPERTIES_PREFIX +

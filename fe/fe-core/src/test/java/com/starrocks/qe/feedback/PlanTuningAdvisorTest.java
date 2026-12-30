@@ -27,11 +27,14 @@ import com.starrocks.utframe.UtFrameUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.Map;
 import java.util.UUID;
+
+import static com.starrocks.qe.StatementCredentialMaskingTest.KEY;
 
 class PlanTuningAdvisorTest extends DistributedEnvPlanTestBase {
     private static final String SQL = "select count(*) from lineitem group by l_shipmode";
@@ -136,5 +139,11 @@ class PlanTuningAdvisorTest extends DistributedEnvPlanTestBase {
         OperatorTuningGuides afterClear = newGuides();
         advisor.putTuningGuides(SQL, skeleton.first, afterClear);
         assertApplied(afterClear);
+    }
+
+    @Test
+    void testShownStatementIsMasked() {
+        advisor.putTuningGuides("select 'aws.s3.sse.customer_key' = '" + KEY + "'", skeleton.first, newGuides());
+        Assertions.assertEquals("select 'aws.s3.sse.customer_key' = ***", advisor.getShowResult().get(0).get(1));
     }
 }

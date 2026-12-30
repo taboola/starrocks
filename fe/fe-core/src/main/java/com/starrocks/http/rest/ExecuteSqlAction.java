@@ -41,6 +41,7 @@ import com.starrocks.common.DdlException;
 import com.starrocks.common.Pair;
 import com.starrocks.common.StarRocksHttpException;
 import com.starrocks.common.util.LogUtil;
+import com.starrocks.common.util.SqlCredentialRedactor;
 import com.starrocks.http.ActionController;
 import com.starrocks.http.BaseRequest;
 import com.starrocks.http.BaseResponse;
@@ -129,7 +130,8 @@ public class ExecuteSqlAction extends RestBaseAction {
                 context.setResultSinkFormatType(TResultSinkFormatType.JSON);
                 checkSessionVariable(requestBody.sessionVariables, context);
                 if (Config.enable_print_sql) {
-                    LOG.info("Begin to execute sql, type: query，query id:{}, sql:{}", context.getQueryId(), requestBody.query);
+                    LOG.info("Begin to execute sql, type: query，query id:{}, sql:{}", context.getQueryId(),
+                            SqlCredentialRedactor.redact(requestBody.query));
                 }
                 // parse the sql here, for the convenience of verification of http request
                 parsedStmt = parse(requestBody.query, context.getSessionVariable());
@@ -308,8 +310,10 @@ public class ExecuteSqlAction extends RestBaseAction {
             // for queryStatement, if some data already sent, we just close the channel
             if (parsedStmt instanceof QueryStatement && context.getSendDate()) {
                 context.getNettyChannel().close();
+                String sql = parsedStmt.getOrigStmt().getOrigStmt();
                 LOG.warn("http sql:Netty channel is closed, query id:{}, query:{}, reason:{}", context.getQueryId(),
-                        parsedStmt.getOrigStmt().getOrigStmt(), context.getState().getErrorMessage());
+                        SqlCredentialRedactor.redact(sql),
+                        SqlCredentialRedactor.carriesSecret(sql) ? "" : context.getState().getErrorMessage());
                 return;
             }
             // send error message

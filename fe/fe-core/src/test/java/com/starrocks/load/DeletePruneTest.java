@@ -21,6 +21,7 @@ import com.starrocks.catalog.OlapTable;
 import com.starrocks.catalog.TableName;
 import com.starrocks.common.FeConstants;
 import com.starrocks.qe.ConnectContext;
+import com.starrocks.qe.StatementCredentialMaskingTest;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.sql.ast.DeleteStmt;
 import com.starrocks.sql.ast.QualifiedName;
@@ -107,6 +108,16 @@ public class DeletePruneTest {
         starRocksAssert.getCtx()
                 .executeSql("alter table test_delete3 add partition p20200102 values in ('2020-01-02')");
         FeConstants.runningUnitTest = true;
+    }
+
+    @Test
+    public void testPrunedDeleteIsLoggedMasked() throws Throwable {
+        DeleteStmt deleteStmt = (DeleteStmt) UtFrameUtils.parseStmtWithNewParser("delete from test_delete "
+                + "where k1 = '1999-01-01' /* \"aws.s3.secret_key\" = \"Zq7Xw9Kv3Jm5Ry1D\" */", starRocksAssert.getCtx());
+        List<String> messages = StatementCredentialMaskingTest.captureLogs(() -> deleteHandler.process(deleteStmt),
+                DeleteMgr.class);
+        Assertions.assertEquals(List.of("The delete statement [delete from test_delete where k1 = '1999-01-01' "
+                + "/* \"aws.s3.secret_key\" = *** */] prunes all partitions"), messages);
     }
 
     @Test

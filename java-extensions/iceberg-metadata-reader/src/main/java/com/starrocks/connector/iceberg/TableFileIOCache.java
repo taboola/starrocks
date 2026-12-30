@@ -16,10 +16,14 @@ package com.starrocks.connector.iceberg;
 
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
+import com.starrocks.connector.share.credential.AwsSseCUtil;
 import org.apache.iceberg.Table;
+import org.apache.iceberg.aws.s3.S3FileIOProperties;
 import org.apache.iceberg.io.FileIO;
 import org.slf4j.LoggerFactory;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 public class TableFileIOCache {
@@ -52,6 +56,21 @@ public class TableFileIOCache {
     }
 
     private static String generateCacheKey(Table table) {
-        return table.name() + "_" + table.uuid();
+        String cacheKey = table.name() + "_" + table.uuid();
+        Map<String, String> properties;
+        try {
+            properties = table.io().properties();
+        } catch (UnsupportedOperationException e) {
+            // properties() is optional for a FileIO.
+            return cacheKey;
+        }
+        String sseType = properties.get(S3FileIOProperties.SSE_TYPE);
+        if (sseType == null) {
+            return cacheKey;
+        }
+        // The key and the declared MD5 both count: a server can override either and keep the other.
+        return cacheKey + "_" + AwsSseCUtil.computeMd5(String.join("\n", sseType,
+                properties.getOrDefault(S3FileIOProperties.SSE_KEY, ""),
+                properties.getOrDefault(S3FileIOProperties.SSE_MD5, "")).getBytes(StandardCharsets.UTF_8));
     }
 }

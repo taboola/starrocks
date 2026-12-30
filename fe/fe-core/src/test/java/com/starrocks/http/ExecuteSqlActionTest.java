@@ -13,12 +13,19 @@
 // limitations under the License.
 package com.starrocks.http;
 
+import com.starrocks.common.Config;
+import com.starrocks.common.StarRocksException;
 import com.starrocks.common.jmockit.Deencapsulation;
+import com.starrocks.http.rest.ExecuteSqlAction;
 import com.starrocks.metric.MetricRepo;
 import com.starrocks.qe.ConnectContext;
 import com.starrocks.qe.ConnectScheduler;
+import com.starrocks.qe.StatementCredentialMaskingTest;
+import com.starrocks.qe.StmtExecutor;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.service.ExecuteEnv;
+import mockit.Mock;
+import mockit.MockUp;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
@@ -29,11 +36,17 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.MethodOrderer.MethodName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
+import static com.starrocks.qe.StatementCredentialMaskingTest.captureLogs;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -238,5 +251,80 @@ public class ExecuteSqlActionTest extends StarRocksHttpTestCase {
         } finally {
             Deencapsulation.setField(executeEnv, "scheduler", originalScheduler);
         }
+    }
+
+    // Runs sql through the HTTP API and reads the whole response.
+    private void runSql(String sql) throws IOException {
+        Request request = new Request.Builder()
+                .addHeader("Authorization", rootAuth)
+                .url(BASE_URL + QUERY_EXECUTE_API)
+                .post(RequestBody.create(new JSONObject().put("query", sql).toString(), JSON))
+                .build();
+        try (Response response = networkClient.newCall(request).execute()) {
+            response.body().string();
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("com.starrocks.qe.StatementCredentialMaskingTest#shownStatements")
+    public void testFailedQueryWarningIsMasked(String sql, String shown) throws Throwable {
+        AtomicReference<Exception> failure = new AtomicReference<>(new StarRocksException("mock"));
+        new MockUp<StmtExecutor>() {
+            @Mock
+            public void execute() throws Exception {
+                throw failure.get();
+            }
+        };
+        List<String> messages = captureLogs(() -> runSql(sql), HttpConnectProcessor.class);
+        Assertions.assertTrue(messages.contains("Process one query failed. SQL: " + shown + ", because."),
+                messages.toString());
+
+        failure.set(new IllegalStateException("mock"));
+        messages = captureLogs(() -> runSql(sql), HttpConnectProcessor.class);
+        Assertions.assertTrue(messages.contains("Process one query failed. SQL: " + shown + ", because unknown reason: "),
+                messages.toString());
+    }
+
+    @ParameterizedTest
+    @MethodSource("com.starrocks.qe.StatementCredentialMaskingTest#shownStatements")
+    public void testPrintedSqlIsMasked(String sql, String shown) throws Throwable {
+        new MockUp<StmtExecutor>() {
+            @Mock
+            public void execute() throws Exception {
+                throw new StarRocksException("mock");
+            }
+        };
+        boolean printSql = Config.enable_print_sql;
+        Config.enable_print_sql = true;
+        try {
+            List<String> messages = captureLogs(() -> runSql(sql), ExecuteSqlAction.class);
+            Assertions.assertTrue(messages.stream().anyMatch(m -> m.startsWith("Begin to execute sql")
+                    && m.endsWith(", sql:" + shown)), messages.toString());
+        } finally {
+            Config.enable_print_sql = printSql;
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("com.starrocks.qe.StatementCredentialMaskingTest#shownStatements")
+    public void testClosedChannelWarningIsMasked(String sql, String shown) throws Throwable {
+        new MockUp<StmtExecutor>() {
+            @Mock
+            public void execute() {
+                HttpConnectContext context = (HttpConnectContext) ConnectContext.get();
+                context.setSendDate(true);
+                context.getState().setError("bad " + StatementCredentialMaskingTest.KEY);
+            }
+        };
+        List<String> messages = new CopyOnWriteArrayList<>();
+        captureLogs(messages, () -> {
+            // The server closes the connection instead of responding, and logs the warning after that.
+            Assertions.assertThrows(IOException.class, () -> runSql(sql));
+            Awaitility.await().atMost(5, TimeUnit.SECONDS).until(
+                    () -> messages.stream().anyMatch(m -> m.startsWith("http sql:Netty channel is closed")));
+        }, ExecuteSqlAction.class);
+        Assertions.assertTrue(messages.stream().anyMatch(m -> m.startsWith("http sql:Netty channel is closed")
+                && m.endsWith(", query:" + shown + ", reason:"
+                + (sql.equals(shown) ? "bad " + StatementCredentialMaskingTest.KEY : ""))), messages.toString());
     }
 }

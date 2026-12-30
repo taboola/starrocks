@@ -544,6 +544,33 @@ AWS S3 用の `StorageCredentialParams`:
 - 必須: いいえ
 - 説明: IAM ユーザーのシークレットキーです。IAM ユーザーベースの認証方法を使用して AWS S3 にアクセスする場合、このパラメーターを指定する必要があります。
 
+###### aws.s3.sse.type
+
+- 必須: いいえ
+- 説明: Iceberg テーブルのオブジェクトに使用される S3 サーバーサイド暗号化 (Server-Side Encryption) のタイプです。有効な値: `none` (デフォルト) および `sse-c` (顧客提供キーによるサーバーサイド暗号化、SSE-C)。テーブルのデータファイルおよびメタデータファイルが SSE-C で暗号化されている場合は、`sse-c` に設定してください。SSE-C は読み取り操作にのみ適用されるため、SSE-C カタログは読み取り専用です。次の操作は拒否されます: INSERT、CTAS、DELETE、TRUNCATE TABLE、CREATE TABLE、DROP TABLE、ALTER TABLE (`ALTER TABLE ... EXECUTE` プロシージャを含む)、CREATE VIEW、ALTER VIEW、CREATE DATABASE、DROP DATABASE、`CALL <catalog>.system.register_table`。DROP VIEW は引き続き実行できます。メタデータファイルが存在しないテーブルに対する DROP TABLE (カタログエントリを削除するだけです) も実行できます。SSE-C には TLS 接続が必要なため、`aws.s3.enable_ssl` を `true` (デフォルト) にする必要があり、`aws.s3.endpoint` に平文の `http://` スキームを使用することはできません。`iceberg.catalog.aws.s3.endpoint` として設定した場合も同様です。SSE-C は外部カタログごとに設定するもので、ストレージボリュームではサポートされません。本ディストリビューションの v4.1.7 ビルドで利用可能であり、アップストリームの StarRocks には含まれていません。
+
+###### aws.s3.sse.customer_key
+
+- 必須: いいえ
+- 説明: オブジェクトの暗号化に使用される base64 エンコードされた 256 ビットの AES キーです。`aws.s3.sse.type` が `sse-c` の場合に必須です。オブジェクトの書き込み時に使用されたものと同じキーである必要があります。異なるキーの場合、S3 はリクエストを拒否します。この値は `SHOW CREATE CATALOG`、`SHOW PROCESSLIST`、および監査ログではマスクされます。
+
+###### aws.s3.sse.customer_key_md5
+
+- 必須: いいえ
+- 説明: 顧客キーの生 (base64 デコード後) のバイト列に対する base64 エンコードされた MD5 ダイジェストです (S3 の要件)。任意。省略した場合、StarRocks は `aws.s3.sse.customer_key` から計算します。指定した値がキーと一致しない場合、カタログの作成は失敗します。このパラメーターを明示的に設定した場合、キーを変更する `ALTER CATALOG` では、このパラメーターにも新しいキーの MD5 か `''` を設定する必要があります。
+
+:::note
+
+- SSE-C は `aws.s3.sse.*` で設定してください。Iceberg 独自の `s3.sse.type = custom` (`iceberg.catalog.` プレフィックスの有無を問いません) や、`iceberg.catalog.aws.s3.sse.*` のプロパティを設定したカタログは拒否されます。`ALTER CATALOG` では古いプロパティを削除できないため、これらの記法をすでに使用しているカタログは、いったん削除してから `aws.s3.sse.*` を使用して作り直してください。付与済みの権限は新しいカタログに引き継がれないため、事前に控えておいてください。REST サーバーがテーブルに対して送信する `s3.sse.*` の設定は引き続きサポートされ、BE は FE と同じキーを使用します。StarRocks はこの設定を `loadTable` レスポンスの `config` から読み取ります。サーバーが `storage-credentials` でのみ送信する設定は使用されません。サーバーが `s3.sse.type = custom` を送信するテーブルは、SSE-C を設定していないカタログでも読み取り専用です。書き込み、DELETE、TRUNCATE TABLE、ALTER TABLE、DROP TABLE は拒否されます。
+- BE が顧客キーを受け取るのは、AWS の認証情報の構成も併せて渡される場合のみです。そのため SSE-C カタログには、REST カタログから払い出される S3 の Vended Credential か、カタログで明示的に指定した `aws.s3` の認証方法 (例: AWS のデフォルト認証情報チェーンを使用する `aws.s3.use_aws_sdk_default_behavior = true`) が必要です。どちらもない場合、メタデータは読み取れますが、S3 上の Iceberg テーブルのデータを読み取る必要があるクエリは（そのクエリの `EXPLAIN` も含めて）、設定すべき内容を示すエラーで失敗します。
+- `aws.s3.sse.*` は汎用の AWS 認証情報ローダーで解析されるため、SSE-C は他の S3 ベースのカタログ (Hive、Hudi、Delta Lake) や、同じオブジェクトを読み取る `FILES()`・broker load にも適用されます。これらでは読み取りは成功しますが、ネイティブ S3 ライターを使用する書き込みは FE の事前チェックなしに BE で失敗します。
+- SSE-C はネイティブ S3 リーダーによって適用されます。`libhdfs` フォールバック (`fallback_to_hadoop_fs_list` に `s3://` または `s3a://` を含む場合) は SSE-C ヘッダーを送信しないため、そこを経由した読み取りは失敗します。そこを経由した書き込みは拒否されず、書き込まれたオブジェクトは顧客キーで暗号化されません。
+- SSE-C データのスキャンでは、設定内容にかかわらず、Data Cache、Parquet フッターキャッシュ、Page Cache、FE の Iceberg メタデータファイルキャッシュを使用しません。これらのキャッシュのキーに顧客キーが含まれないためです。そのため、スキャンを繰り返すと同じデータを S3 から再度読み取ることがあり、これらのテーブルに対する `CACHE SELECT` は何もキャッシュしません。
+- SSE-C カタログを読み取る BE/CN ノードで AWS SDK のトレース/デバッグログ (`aws_sdk_logging_trace_enabled`) を有効にしないでください。SDK はリクエストヘッダー (顧客キーを含む) をログに記録します。`sys_log_level` が `DEBUG` の場合は FE でも同じことが起こるため、SSE-C カタログを使用する場合はこのレベルを使用しないでください。
+- 外部カタログの `BACKUP` は、顧客キーを含むカタログのプロパティをマスクせずにバックアップリポジトリに保存します。リポジトリへのアクセスを制限してください。
+
+:::
+
 AWS S3 へのアクセス認証方法の選択方法および AWS IAM コンソールでのアクセス制御ポリシーの構成方法については、 [AWS S3 へのアクセス認証パラメーター](../../../integrations/csp_auth/authenticate_to_aws_resources.md#authentication-parameters-for-accessing-aws-s3) を参照してください。
 
 </TabItem>
@@ -569,6 +596,12 @@ S3 互換ストレージシステム（例: MinIO）を Iceberg クラスター�
 "aws.s3.access_key" = "<iam_user_access_key>",
 "aws.s3.secret_key" = "<iam_user_secret_key>"
 ```
+
+:::note
+
+SSE-C (`aws.s3.sse.type = sse-c`) には TLS が必要で、`aws.s3.enable_ssl = false` では使用できません。MinIO などの S3 互換システムで SSE-C テーブルを読み取るには、TLS を有効にしてください (`aws.s3.enable_ssl = true`)。
+
+:::
 
 MinIO およびその他の S3 互換システム用の `StorageCredentialParams`:
 
@@ -1453,7 +1486,7 @@ v3.3.3 以降、StarRocks は [定期的なメタデータリフレッシュ戦�
 ##### iceberg_metadata_memory_cache_capacity
 
 - 単位: バイト
-- デフォルト値: `536870912`、512 MB に相当
+- デフォルト値: `0`、メモリキャッシュが無効になります
 - 説明: メモリ内で許可されるキャッシュされたメタデータの最大サイズ。
 
 ##### iceberg_metadata_memory_cache_expiration_seconds
@@ -1471,7 +1504,7 @@ v3.3.3 以降、StarRocks は [定期的なメタデータリフレッシュ戦�
 ##### iceberg_metadata_cache_max_entry_size
 
 - 単位: バイト
-- デフォルト値: `8388608`、8 MB に相当
+- デフォルト値: `0`、メタデータファイルのキャッシュが無効になります
 - 説明: キャッシュできるファイルの最大サイズ。このパラメーターの値を超えるサイズのファイルはキャッシュできません。クエリがこれらのファイルを要求する場合、StarRocks はリモートストレージからそれらを取得します。
 
 ##### enable_background_refresh_connector_metadata

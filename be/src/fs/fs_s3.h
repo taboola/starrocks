@@ -34,6 +34,10 @@ namespace starrocks {
 std::unique_ptr<FileSystem> new_fs_s3(const FSOptions& options);
 void close_s3_clients();
 
+// Visible for testing: true when the FS options request AWS SSE-C (type == "sse-c", trimmed and
+// case-insensitive), regardless of whether a key is present. Write paths reject it.
+bool sse_c_requested_in_options(const FSOptions& options);
+
 class S3ClientFactory {
 public:
     using ClientConfiguration = Aws::Client::ClientConfiguration;
