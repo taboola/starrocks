@@ -333,15 +333,15 @@ public final class IcebergUtil {
     // Like getVendedCloudConfiguration, but for scans: BE gets the SSE-C key only with an AWS configuration.
     public static CloudConfiguration getVendedCloudConfigurationForRead(String catalogName, IcebergTable icebergTable) {
         CloudConfiguration cloudConfiguration = getVendedCloudConfiguration(catalogName, icebergTable);
-        if (cloudConfiguration.getCloudType() == CloudType.AWS
-                || !icebergTable.getNativeTable().location().matches("(?i)s3[an]?://.*")) {
+        if (cloudConfiguration.getCloudType() == CloudType.AWS) {
             return cloudConfiguration;
         }
         Map<String, String> tableProperties = icebergTable.getNativeTable().io().properties();
         // As for what BE gets (CloudConfigurationFactory.withTableSseC), a table's own s3.sse.type decides alone.
-        if (tableProperties.containsKey(S3FileIOProperties.SSE_TYPE)
+        if ((tableProperties.containsKey(S3FileIOProperties.SSE_TYPE)
                 ? CloudConfigurationFactory.isNativeCustomSseType(tableProperties.get(S3FileIOProperties.SSE_TYPE))
-                : catalogPropertiesRequestSseC(tableProperties) || catalogRequestsSseC(catalogName)) {
+                : catalogPropertiesRequestSseC(tableProperties) || catalogRequestsSseC(catalogName))
+                && icebergTable.getNativeTable().location().matches("(?i)s3[an]?://.*")) {
             throw new StarRocksConnectorException(
                     "Reading Iceberg tables backed by SSE-C encrypted S3 needs an AWS authentication method in the " +
                             "catalog, for example aws.s3.use_aws_sdk_default_behavior, or S3 credentials vended by " +

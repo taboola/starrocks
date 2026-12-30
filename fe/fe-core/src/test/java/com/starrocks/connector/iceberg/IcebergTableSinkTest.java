@@ -409,6 +409,16 @@ public class IcebergTableSinkTest {
         Assertions.assertEquals(CloudType.DEFAULT, catalogConfiguration.getCloudType());
     }
 
+    // The location matters only when SSE-C is requested.
+    @Test
+    public void testReadWithoutSseCNeedsNoLocation() {
+        CloudConfiguration catalogConfiguration = mockCatalog(Map.of(), Map.of(), Map.of());
+        tableLocation = null;
+
+        Assertions.assertSame(catalogConfiguration,
+                IcebergUtil.getVendedCloudConfigurationForRead("catalog", icebergTable));
+    }
+
     // An SSE-C catalog can also hold tables on another storage.
     @Test
     public void testSseCReadRejectedForS3LocationsOnly() {
